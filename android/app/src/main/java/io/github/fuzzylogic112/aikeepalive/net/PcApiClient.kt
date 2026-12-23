@@ -38,16 +38,47 @@ object PcApiClient {
     fun enableAi(node: PcNode): ApiResult = call(node, "POST", "/api/enable")
     fun restoreDaily(node: PcNode): ApiResult = call(node, "POST", "/api/restore")
 
+    /**
+     * Application-layer transport guard:
+     * HTTPS is allowed for any host; cleartext HTTP is ONLY allowed for localhost,
+     * Tailscale CGNAT (100.64.0.0/10), Tailscale MagicDNS (*.ts.net), or RFC1918 LAN IPs.
+     */
+    internal fun isCleartextHostAllowed(host: String): Boolean {
+        val h = host.trim().lowercase()
+        if (h == "localhost" || h == "127.0.0.1" || h.endsWith(".ts.net")) return true
+        val parts = h.split(".")
+        if (parts.size != 4) return false
+        val octets = parts.map { it.toIntOrNull() ?: return false }
+        if (octets.any { it !in 0..255 }) return false
+        val (a, b) = octets[0] to octets[1]
+        if (a == 100 && b in 64..127) return true // Tailscale CGNAT (WireGuard encrypted)
+        if (a == 10) return true                  // RFC1918 10.0.0.0/8
+        if (a == 172 && b in 16..31) return true  // RFC1918 172.16.0.0/12
+        if (a == 192 && b == 168) return true     // RFC1918 192.168.0.0/16
+        return false
+    }
+
     private fun call(node: PcNode, method: String, path: String): ApiResult {
         val startMs = System.currentTimeMillis()
         var conn: HttpURLConnection? = null
         return try {
             val url = URL(node.baseUrl.trimEnd('/') + path)
+            val proto = url.protocol.lowercase()
+            if (proto != "https" && proto != "http") {
+                return ApiResult.Error("不支持的协议：$proto，仅支持 https 或私网 http")
+            }
+            if (proto == "http" && !isCleartextHostAllowed(url.host)) {
+                return ApiResult.Error(
+                    "安全拦截：禁止通过明文 HTTP 向公网主机（${url.host}）发送访问 Token。\n请改用 Tailscale 地址（100.x.y.z / *.ts.net）、局域网地址或 HTTPS。"
+                )
+            }
+
             conn = (url.openConnection() as HttpURLConnection).apply {
                 requestMethod = method
                 connectTimeout = 5000
                 readTimeout = 8000
                 useCaches = false
+                instanceFollowRedirects = false
                 setRequestProperty("Authorization", "Bearer ${node.token}")
                 setRequestProperty("Accept", "application/json")
                 if (method == "POST") {
@@ -67,6 +98,12 @@ object PcApiClient {
             val latency = (System.currentTimeMillis() - startMs).coerceAtLeast(1L)
             if (code == 401) {
                 return ApiResult.Error("鉴权失败（HTTP 401）：请检查访问 Token 是否与电脑托盘一致")
+            }
+            if (code == 403) {
+                return ApiResult.Error("电脑拒绝访问（HTTP 403）：请确认电脑端访问范围设置（如开启了仅限 Tailscale）")
+            }
+            if (code == 429) {
+                return ApiResult.Error("请求过于频繁（HTTP 429），请稍后重试")
             }
             if (code !in 200..299) {
                 return ApiResult.Error("电脑返回错误（HTTP $code）：$body")

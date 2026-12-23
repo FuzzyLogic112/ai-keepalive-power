@@ -1,5 +1,7 @@
 # Local machine runtime state (contains per-machine power scheme GUIDs & remote token)
 state.json
+state.json.bak
+state.json.tmp.*
 
 # Compiled Windows binaries
 *.exe

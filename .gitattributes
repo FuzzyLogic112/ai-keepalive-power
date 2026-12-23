@@ -1,3 +1,7 @@
+# Enforce Windows CRLF for Batch and PowerShell scripts
+*.bat text eol=crlf
+*.ps1 text eol=crlf
+
 # Ensure GitHub Linguist accurately reflects core languages (C#, Kotlin, PowerShell, Batchfile)
 *.cs linguist-detectable=true
 *.kt linguist-detectable=true

@@ -1,10 +1,13 @@
-name: Build Android APK
+name: Build Android APK & Windows Tray
 
 on:
   push:
     branches: [ main ]
     paths:
       - 'android/**'
+      - 'src/**'
+      - 'assets/**'
+      - 'build.bat'
       - '.github/workflows/android-apk.yml'
   workflow_dispatch:
 
@@ -12,7 +15,7 @@ permissions:
   contents: read
 
 jobs:
-  build-apk:
+  build-android:
     runs-on: ubuntu-latest
 
     steps:
@@ -30,18 +33,64 @@ jobs:
         with:
           gradle-version: '8.7'
 
-      - name: Build Debug APK
+      - name: Build Android APK (Signed Release if keystore secrets present, else Debug)
         working-directory: android
-        run: gradle assembleDebug --no-daemon
-
-      - name: Rename APK for download
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
-          cp android/app/build/outputs/apk/debug/app-debug.apk AIKeepAlive-Android-v2.0.0-debug.apk
-          ls -lh AIKeepAlive-Android-v2.0.0-debug.apk
+          if [ -n "$ANDROID_KEYSTORE_BASE64" ] && [ -n "$ANDROID_KEYSTORE_PASSWORD" ] && [ -n "$ANDROID_KEY_ALIAS" ] && [ -n "$ANDROID_KEY_PASSWORD" ]; then
+            echo "$ANDROID_KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/release.keystore"
+            export ANDROID_KEYSTORE_PATH="$RUNNER_TEMP/release.keystore"
+            gradle assembleRelease --no-daemon
+            cp app/build/outputs/apk/release/app-release.apk ../AIKeepAlive-Android-v2.1.0-release.apk
+            rm -f "$RUNNER_TEMP/release.keystore"
+          else
+            gradle assembleDebug --no-daemon
+            cp app/build/outputs/apk/debug/app-debug.apk ../AIKeepAlive-Android-v2.1.0-debug.apk
+          fi
 
-      - name: Upload APK artifact
+      - name: Generate Android SHA-256 checksum
+        run: |
+          sha256sum AIKeepAlive-Android-v2.1.0-*.apk > SHA256SUMS-android.txt
+          cat SHA256SUMS-android.txt
+          ls -lh AIKeepAlive-Android-v2.1.0-*.apk
+
+      - name: Upload Android APK artifact
         uses: actions/upload-artifact@v4
         with:
           name: AIKeepAlive-Android-APK
-          path: AIKeepAlive-Android-v2.0.0-debug.apk
+          path: |
+            AIKeepAlive-Android-v2.1.0-*.apk
+            SHA256SUMS-android.txt
+          if-no-files-found: error
+
+  build-windows:
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Build Windows Tray EXE via built-in csc.exe
+        shell: cmd
+        run: build.bat
+
+      - name: Generate Windows SHA-256 checksum
+        shell: pwsh
+        run: |
+          $h = (Get-FileHash .\AIKeepAliveTray.exe -Algorithm SHA256).Hash.ToLower()
+          "$h  AIKeepAliveTray.exe" | Out-File -FilePath .\SHA256SUMS-windows.txt -Encoding ascii
+          Get-Content .\SHA256SUMS-windows.txt
+          Get-Item .\AIKeepAliveTray.exe | Select-Object Name, Length
+
+      - name: Upload Windows EXE artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: AIKeepAlive-Windows-Tray
+          path: |
+            AIKeepAliveTray.exe
+            SHA256SUMS-windows.txt
           if-no-files-found: error

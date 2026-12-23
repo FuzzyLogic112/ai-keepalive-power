@@ -5,7 +5,10 @@
 
 $ErrorActionPreference = 'Stop'
 
+$PowerCfgExe = Join-Path $env:SystemRoot 'System32\powercfg.exe'
 $StatePath = Join-Path $PSScriptRoot 'state.json'
+$StateBackupPath = Join-Path $PSScriptRoot 'state.json.bak'
+$StateMutexName = 'Local\AIKeepAlivePower_StateLock_v1'
 $AiSchemeName = 'AI 远程常驻'
 $AiSchemeDesc = '专为 AI 远程连接优化：插电永不睡眠/不息屏/合盖不休眠/Wi-Fi最高性能/空闲CPU低频降热；拔电自动恢复睡眠保护'
 
@@ -35,24 +38,86 @@ $GUID_SUB_PROCESSOR   = '54533251-82be-4824-96c1-47b60b740d00'
 $GUID_PROCTHROTTLEMIN = '893dee8e-2bef-41e0-89c6-b55d0929964c'
 $GUID_PROCTHROTTLEMAX = 'bc5038f7-23e0-4960-96da-33abaf5935ec'
 
-function Load-State {
-    if (Test-Path $StatePath) {
-        try {
-            return (Get-Content -Raw -Encoding UTF8 $StatePath | ConvertFrom-Json)
-        } catch {
-            return [PSCustomObject]@{}
-        }
+# Accurate Win32 GetSystemPowerStatus (avoids Win32_Battery.BatteryStatus 3/11 ambiguity)
+if (-not ('AIKeepAlive.PowerApi' -as [type])) {
+    Add-Type -TypeDefinition @"
+using System;
+using System.Runtime.InteropServices;
+namespace AIKeepAlive {
+    [StructLayout(LayoutKind.Sequential)]
+    public struct SYSTEM_POWER_STATUS {
+        public byte ACLineStatus;
+        public byte BatteryFlag;
+        public byte BatteryLifePercent;
+        public byte SystemStatusFlag;
+        public int BatteryLifeTime;
+        public int BatteryFullLifeTime;
     }
-    return [PSCustomObject]@{}
+    public static class PowerApi {
+        [DllImport("kernel32.dll", SetLastError = true)]
+        public static extern bool GetSystemPowerStatus(out SYSTEM_POWER_STATUS lpSystemPowerStatus);
+    }
+}
+"@
+}
+
+function Invoke-WithStateLock([scriptblock]$ScriptBlock) {
+    $mutex = New-Object System.Threading.Mutex($false, $StateMutexName)
+    $acquired = $false
+    try {
+        try {
+            $acquired = $mutex.WaitOne(5000)
+        } catch [System.Threading.AbandonedMutexException] {
+            $acquired = $true
+        }
+        if (-not $acquired) {
+            throw '等待 state.json 跨进程锁超时。'
+        }
+        return (& $ScriptBlock)
+    } finally {
+        if ($acquired) {
+            try { $mutex.ReleaseMutex() } catch {}
+        }
+        $mutex.Dispose()
+    }
+}
+
+function Try-ParseStateFile([string]$Path) {
+    if (-not (Test-Path -LiteralPath $Path)) { return $null }
+    try {
+        $raw = [System.IO.File]::ReadAllText($Path, [System.Text.Encoding]::UTF8)
+        if ([string]::IsNullOrWhiteSpace($raw)) { return $null }
+        return ($raw | ConvertFrom-Json)
+    } catch {
+        return $null
+    }
+}
+
+function Load-State {
+    return (Invoke-WithStateLock {
+        $primary = Try-ParseStateFile $StatePath
+        if ($null -ne $primary) { return $primary }
+        $backup = Try-ParseStateFile $StateBackupPath
+        if ($null -ne $backup) { return $backup }
+        return [PSCustomObject]@{}
+    })
 }
 
 function Save-State($obj) {
-    $json = $obj | ConvertTo-Json -Depth 4
-    [System.IO.File]::WriteAllText($StatePath, $json, (New-Object System.Text.UTF8Encoding($false)))
+    Invoke-WithStateLock {
+        $json = $obj | ConvertTo-Json -Depth 4
+        $tmpPath = "$StatePath.tmp.$PID"
+        [System.IO.File]::WriteAllText($tmpPath, $json, (New-Object System.Text.UTF8Encoding($false)))
+        if (Test-Path -LiteralPath $StatePath) {
+            [System.IO.File]::Replace($tmpPath, $StatePath, $StateBackupPath, $true)
+        } else {
+            [System.IO.File]::Move($tmpPath, $StatePath)
+        }
+    } | Out-Null
 }
 
 function Get-PowerSchemes {
-    $lines = & powercfg /list 2>&1
+    $lines = & $PowerCfgExe /list 2>&1
     $schemes = @()
     foreach ($line in $lines) {
         $text = "$line"
@@ -68,12 +133,20 @@ function Get-PowerSchemes {
 }
 
 function Get-ActiveScheme {
+    $line = (& $PowerCfgExe /getactivescheme 2>&1) -join ' '
+    if ($LASTEXITCODE -eq 0 -and $line -match '([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})\s+\((.+?)\)') {
+        return [PSCustomObject]@{
+            Guid   = $Matches[1].ToLower()
+            Name   = $Matches[2].Trim()
+            Active = $true
+        }
+    }
     $schemes = Get-PowerSchemes
     return ($schemes | Where-Object { $_.Active } | Select-Object -First 1)
 }
 
 function Get-PowerSettingPair([string]$SchemeGuid, [string]$SubGroup, [string]$Setting) {
-    $output = (& powercfg /qh $SchemeGuid $SubGroup $Setting 2>&1) -join "`n"
+    $output = (& $PowerCfgExe /qh $SchemeGuid $SubGroup $Setting 2>&1) -join "`n"
     if ($LASTEXITCODE -ne 0) {
         return $null
     }
@@ -88,13 +161,13 @@ function Get-PowerSettingPair([string]$SchemeGuid, [string]$SubGroup, [string]$S
 
 function Set-PowerValue([string]$SchemeGuid, [string]$SubGroup, [string]$Setting, [Nullable[int]]$AcValue, [Nullable[int]]$DcValue) {
     if ($null -ne $AcValue) {
-        & powercfg /setacvalueindex $SchemeGuid $SubGroup $Setting $AcValue | Out-Null
+        & $PowerCfgExe /setacvalueindex $SchemeGuid $SubGroup $Setting $AcValue | Out-Null
         if ($LASTEXITCODE -ne 0) {
             throw "设置交流电源项失败: $SubGroup / $Setting = $AcValue"
         }
     }
     if ($null -ne $DcValue) {
-        & powercfg /setdcvalueindex $SchemeGuid $SubGroup $Setting $DcValue | Out-Null
+        & $PowerCfgExe /setdcvalueindex $SchemeGuid $SubGroup $Setting $DcValue | Out-Null
         if ($LASTEXITCODE -ne 0) {
             throw "设置直流电源项失败: $SubGroup / $Setting = $DcValue"
         }
@@ -135,9 +208,10 @@ function Format-OnOff([int]$val) {
 function Ensure-AiScheme {
     $state = Load-State
     $schemes = Get-PowerSchemes
-    $active = $schemes | Where-Object { $_.Active } | Select-Object -First 1
+    $active = Get-ActiveScheme
 
     $aiGuid = $null
+    $createdNew = $false
     if ($state.aiSchemeGuid) {
         $found = $schemes | Where-Object { $_.Guid -eq $state.aiSchemeGuid.ToLower() } | Select-Object -First 1
         if ($found) { $aiGuid = $found.Guid }
@@ -147,16 +221,38 @@ function Ensure-AiScheme {
         if ($byName) { $aiGuid = $byName.Guid }
     }
     if (-not $aiGuid) {
-        $dupOut = (& powercfg /duplicatescheme $GUID_SCHEME_BALANCED 2>&1) -join "`n"
+        $dupOut = (& $PowerCfgExe /duplicatescheme $GUID_SCHEME_BALANCED 2>&1) -join "`n"
         if ($LASTEXITCODE -ne 0 -or $dupOut -notmatch '([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})') {
             throw "创建独立电源方案失败: $dupOut"
         }
         $aiGuid = $Matches[1].ToLower()
+        $createdNew = $true
     }
 
-    & powercfg /changename $aiGuid $AiSchemeName $AiSchemeDesc | Out-Null
-    if ($LASTEXITCODE -ne 0) {
-        throw "重命名电源方案失败: $aiGuid"
+    try {
+        & $PowerCfgExe /changename $aiGuid $AiSchemeName $AiSchemeDesc | Out-Null
+        if ($LASTEXITCODE -ne 0) {
+            throw "重命名电源方案失败: $aiGuid"
+        }
+
+        # 插电（AC）：长期常驻 + 防 S0 息屏冻结 + 合盖不休眠 + 不断网 + 空闲降频控温
+        # 电池（DC）：拔电自动恢复睡眠与合盖睡眠，防塞包里过热或耗干电池
+        Set-PowerValue $aiGuid $GUID_SUB_SLEEP     $GUID_STANDBYIDLE     0   300
+        Set-PowerValue $aiGuid $GUID_SUB_SLEEP     $GUID_HIBERNATEIDLE   0   0
+        Set-PowerValue $aiGuid $GUID_SUB_SLEEP     $GUID_UNATTENDSLEEP   0   120
+        Set-PowerValue $aiGuid $GUID_SUB_VIDEO     $GUID_VIDEOIDLE       0   240
+        Set-PowerValue $aiGuid $GUID_SUB_VIDEO     $GUID_VIDEOCONLOCK    0   30
+        Set-PowerValue $aiGuid $GUID_SUB_BUTTONS   $GUID_LIDACTION       0   1
+        Set-PowerValue $aiGuid $GUID_SUB_WLAN      $GUID_WLAN_SAVING     0   2
+        Set-PowerValue $aiGuid $GUID_SUB_DISK      $GUID_DISKIDLE        0   60
+        Set-PowerValue $aiGuid $GUID_SUB_USB       $GUID_USB_SUSPEND     0   1
+        Set-PowerValue $aiGuid $GUID_SUB_PROCESSOR $GUID_PROCTHROTTLEMIN 5   5
+        Set-PowerValue $aiGuid $GUID_SUB_PROCESSOR $GUID_PROCTHROTTLEMAX 100 100
+    } catch {
+        if ($createdNew -and $aiGuid) {
+            try { & $PowerCfgExe /delete $aiGuid 2>$null | Out-Null } catch {}
+        }
+        throw
     }
 
     # 仅在当前激活方案不是 AI 远程常驻方案时，更新“恢复目标”
@@ -175,24 +271,11 @@ function Ensure-AiScheme {
         previousSchemeGuid = $prevGuid
         previousSchemeName = $prevName
     }
-    if ($null -ne $state.remoteEnabled) { $newState['remoteEnabled'] = [bool]$state.remoteEnabled }
-    if ($null -ne $state.remotePort)    { $newState['remotePort']    = [int]$state.remotePort }
-    if ($null -ne $state.remoteToken)   { $newState['remoteToken']   = [string]$state.remoteToken }
+    if ($null -ne $state.remoteEnabled)       { $newState['remoteEnabled']       = [bool]$state.remoteEnabled }
+    if ($null -ne $state.remotePort)          { $newState['remotePort']          = [int]$state.remotePort }
+    if ($null -ne $state.remoteToken)         { $newState['remoteToken']         = [string]$state.remoteToken }
+    if ($null -ne $state.remoteTailscaleOnly) { $newState['remoteTailscaleOnly'] = [bool]$state.remoteTailscaleOnly }
     Save-State ([PSCustomObject]$newState)
-
-    # 插电（AC）：长期常驻 + 防 S0 息屏冻结 + 合盖不休眠 + 不断网 + 空闲降频控温
-    # 电池（DC）：拔电自动恢复睡眠与合盖睡眠，防塞包里过热或耗干电池
-    Set-PowerValue $aiGuid $GUID_SUB_SLEEP     $GUID_STANDBYIDLE     0   300
-    Set-PowerValue $aiGuid $GUID_SUB_SLEEP     $GUID_HIBERNATEIDLE   0   0
-    Set-PowerValue $aiGuid $GUID_SUB_SLEEP     $GUID_UNATTENDSLEEP   0   120
-    Set-PowerValue $aiGuid $GUID_SUB_VIDEO     $GUID_VIDEOIDLE       0   240
-    Set-PowerValue $aiGuid $GUID_SUB_VIDEO     $GUID_VIDEOCONLOCK    0   30
-    Set-PowerValue $aiGuid $GUID_SUB_BUTTONS   $GUID_LIDACTION       0   1
-    Set-PowerValue $aiGuid $GUID_SUB_WLAN      $GUID_WLAN_SAVING     0   2
-    Set-PowerValue $aiGuid $GUID_SUB_DISK      $GUID_DISKIDLE        0   60
-    Set-PowerValue $aiGuid $GUID_SUB_USB       $GUID_USB_SUSPEND     0   1
-    Set-PowerValue $aiGuid $GUID_SUB_PROCESSOR $GUID_PROCTHROTTLEMIN 5   5
-    Set-PowerValue $aiGuid $GUID_SUB_PROCESSOR $GUID_PROCTHROTTLEMAX 100 100
 
     return $aiGuid
 }
@@ -207,10 +290,33 @@ function Pad-DisplayRight([string]$Text, [int]$Width) {
     return $Text
 }
 
+function Get-AcPowerInfo {
+    $sps = New-Object AIKeepAlive.SYSTEM_POWER_STATUS
+    if ([AIKeepAlive.PowerApi]::GetSystemPowerStatus([ref]$sps)) {
+        $hasBattery = ($sps.BatteryFlag -band 128) -eq 0
+        $pct = if ($sps.BatteryLifePercent -le 100) { [int]$sps.BatteryLifePercent } else { 100 }
+        return [PSCustomObject]@{
+            HasBattery = $hasBattery
+            OnAc       = ($sps.ACLineStatus -eq 1)
+            Percent    = $pct
+        }
+    }
+    $battery = Get-CimInstance Win32_Battery -ErrorAction SilentlyContinue | Select-Object -First 1
+    if ($battery) {
+        $onAc = ($battery.BatteryStatus -in @(2, 3, 6, 7, 8, 9))
+        return [PSCustomObject]@{
+            HasBattery = $true
+            OnAc       = $onAc
+            Percent    = [int]$battery.EstimatedChargeRemaining
+        }
+    }
+    return [PSCustomObject]@{ HasBattery = $false; OnAc = $true; Percent = 100 }
+}
+
 function Show-Status {
     $active = Get-ActiveScheme
     $state = Load-State
-    $battery = Get-CimInstance Win32_Battery -ErrorAction SilentlyContinue | Select-Object -First 1
+    $pwr = Get-AcPowerInfo
 
     Write-Host ''
     Write-Host '================ AI 远程常驻 · 电源状态 ================' -ForegroundColor Cyan
@@ -224,14 +330,14 @@ function Show-Status {
         return
     }
 
-    if ($battery) {
-        # BatteryStatus: 2 = AC power connected (charging/full)
-        $onAc = ($battery.BatteryStatus -eq 2 -or $battery.BatteryStatus -eq 6 -or $battery.BatteryStatus -eq 7 -or $battery.BatteryStatus -eq 8 -or $battery.BatteryStatus -eq 9)
-        if ($onAc) {
-            Write-Host ("当前供电状态 : 已插电 (AC) | 电量 {0}%" -f $battery.EstimatedChargeRemaining) -ForegroundColor Green
+    if ($pwr.HasBattery) {
+        if ($pwr.OnAc) {
+            Write-Host ("当前供电状态 : 已插电 (AC) | 电量 {0}%" -f $pwr.Percent) -ForegroundColor Green
         } else {
-            Write-Host ("当前供电状态 : 使用电池 (DC) | 电量 {0}% —— 注意：S0 笔记本用电池会自动休眠，挂机请插电源！" -f $battery.EstimatedChargeRemaining) -ForegroundColor Red
+            Write-Host ("当前供电状态 : 使用电池 (DC) | 电量 {0}% —— 注意：S0 笔记本用电池会自动休眠，挂机请插电源！" -f $pwr.Percent) -ForegroundColor Red
         }
+    } else {
+        Write-Host '当前供电状态 : 台式机/交流供电 (AC)' -ForegroundColor Green
     }
 
     $g = $active.Guid
@@ -292,7 +398,7 @@ try {
         'enable' {
             try { $Host.UI.RawUI.WindowTitle = '开启 AI 远程常驻电源模式' } catch {}
             $aiGuid = Ensure-AiScheme
-            & powercfg /setactive $aiGuid | Out-Null
+            & $PowerCfgExe /setactive $aiGuid | Out-Null
             if ($LASTEXITCODE -ne 0) {
                 throw "激活电源方案失败: $aiGuid"
             }
@@ -304,14 +410,13 @@ try {
             $state = Load-State
             $restored = $false
             if ($state.previousSchemeGuid) {
-                # 某些 S0 现代待机内置方案（如 高性能 SCHEME_MIN）在非激活状态下会被 powercfg /list 隐藏，需直接尝试 /setactive
-                & powercfg /setactive $state.previousSchemeGuid 2>$null | Out-Null
+                & $PowerCfgExe /setactive $state.previousSchemeGuid 2>$null | Out-Null
                 if ($LASTEXITCODE -eq 0) {
                     $restored = $true
                 }
             }
             if (-not $restored) {
-                & powercfg /setactive $GUID_SCHEME_BALANCED | Out-Null
+                & $PowerCfgExe /setactive $GUID_SCHEME_BALANCED | Out-Null
                 if ($LASTEXITCODE -ne 0) {
                     throw '切回日常电源方案失败。'
                 }
@@ -346,18 +451,19 @@ try {
             if ($ai.Active) {
                 $switched = $false
                 if ($state.previousSchemeGuid -and ($state.previousSchemeGuid.ToLower() -ne $ai.Guid)) {
-                    & powercfg /setactive $state.previousSchemeGuid 2>$null | Out-Null
+                    & $PowerCfgExe /setactive $state.previousSchemeGuid 2>$null | Out-Null
                     if ($LASTEXITCODE -eq 0) { $switched = $true }
                 }
                 if (-not $switched) {
-                    & powercfg /setactive $GUID_SCHEME_BALANCED | Out-Null
+                    & $PowerCfgExe /setactive $GUID_SCHEME_BALANCED | Out-Null
                 }
             }
-            & powercfg /delete $ai.Guid | Out-Null
+            & $PowerCfgExe /delete $ai.Guid | Out-Null
             if ($LASTEXITCODE -ne 0) {
                 throw "删除电源方案失败: $($ai.Guid)"
             }
-            if (Test-Path $StatePath) { Remove-Item $StatePath -Force }
+            if (Test-Path -LiteralPath $StatePath) { Remove-Item -LiteralPath $StatePath -Force }
+            if (Test-Path -LiteralPath $StateBackupPath) { Remove-Item -LiteralPath $StateBackupPath -Force }
             Write-Host ("[成功] 已恢复日常方案并删除「{0}」({1})。" -f $ai.Name, $ai.Guid) -ForegroundColor Green
         }
     }

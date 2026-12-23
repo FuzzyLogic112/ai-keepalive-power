@@ -1,6 +1,5 @@
 @echo off
 setlocal
-chcp 65001 >nul
 
 set "CSC=%SystemRoot%\Microsoft.NET\Framework64\v4.0.30319\csc.exe"
 if not exist "%CSC%" set "CSC=%SystemRoot%\Microsoft.NET\Framework\v4.0.30319\csc.exe"
@@ -11,7 +10,7 @@ if not exist "%CSC%" (
 )
 
 set "ICON_ARG="
-if exist "%~dp0assets\app.ico" set "ICON_ARG=/win32icon:%~dp0assets\app.ico"
+if exist "%~dp0assets\app.ico" set ICON_ARG=/win32icon:"%~dp0assets\app.ico"
 
 "%CSC%" /nologo /target:winexe /optimize+ /utf8output %ICON_ARG% ^
   /out:"%~dp0AIKeepAliveTray.exe" ^

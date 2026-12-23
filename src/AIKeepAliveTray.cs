@@ -38,10 +38,12 @@ namespace AIKeepAlivePower
         public bool RemoteEnabled { get; set; }
         public int RemotePort { get; set; }
         public string RemoteToken { get; set; }
+        public bool RemoteTailscaleOnly { get; set; }
 
         public AppState()
         {
             RemotePort = 18765;
+            RemoteTailscaleOnly = false;
         }
     }
 
@@ -114,6 +116,69 @@ namespace AIKeepAlivePower
 
     internal static class NetworkHelper
     {
+        public static bool IsTailscaleIp(IPAddress ip)
+        {
+            if (ip == null) return false;
+            if (ip.IsIPv4MappedToIPv6) ip = ip.MapToIPv4();
+            if (ip.AddressFamily != AddressFamily.InterNetwork) return false;
+            byte[] b = ip.GetAddressBytes();
+            return b[0] == 100 && b[1] >= 64 && b[1] <= 127;
+        }
+
+        public static bool IsPrivateLanIp(IPAddress ip)
+        {
+            if (ip == null) return false;
+            if (ip.IsIPv4MappedToIPv6) ip = ip.MapToIPv4();
+            if (ip.AddressFamily != AddressFamily.InterNetwork) return false;
+            byte[] b = ip.GetAddressBytes();
+            if (b[0] == 10) return true;
+            if (b[0] == 172 && b[1] >= 16 && b[1] <= 31) return true;
+            if (b[0] == 192 && b[1] == 168) return true;
+            return false;
+        }
+
+        public static bool IsAllowedRemoteClient(IPAddress ip, bool tailscaleOnly)
+        {
+            if (ip == null) return false;
+            if (ip.IsIPv4MappedToIPv6) ip = ip.MapToIPv4();
+            if (IPAddress.IsLoopback(ip)) return true;
+            if (IsTailscaleIp(ip)) return true;
+            if (!tailscaleOnly && IsPrivateLanIp(ip)) return true;
+            return false;
+        }
+
+        public static bool IsAllowedHostHeader(string hostHeader, int expectedPort)
+        {
+            if (string.IsNullOrEmpty(hostHeader)) return false;
+            string hostOnly = hostHeader.Trim();
+
+            // Strip optional :port
+            int colonIdx = hostOnly.LastIndexOf(':');
+            if (colonIdx > 0 && hostOnly.IndexOf(']') < colonIdx)
+            {
+                string portPart = hostOnly.Substring(colonIdx + 1);
+                int parsedPort;
+                if (!int.TryParse(portPart, out parsedPort) || parsedPort != expectedPort) return false;
+                hostOnly = hostOnly.Substring(0, colonIdx);
+            }
+            hostOnly = hostOnly.Trim('[', ']');
+
+            if (string.Equals(hostOnly, "localhost", StringComparison.OrdinalIgnoreCase)) return true;
+            if (string.Equals(hostOnly, Environment.MachineName, StringComparison.OrdinalIgnoreCase)) return true;
+            if (hostOnly.EndsWith(".ts.net", StringComparison.OrdinalIgnoreCase) &&
+                hostOnly.StartsWith(Environment.MachineName + ".", StringComparison.OrdinalIgnoreCase))
+            {
+                return true;
+            }
+
+            IPAddress parsedIp;
+            if (IPAddress.TryParse(hostOnly, out parsedIp))
+            {
+                return IPAddress.IsLoopback(parsedIp) || IsTailscaleIp(parsedIp) || IsPrivateLanIp(parsedIp);
+            }
+            return false;
+        }
+
         public static NetworkEndpoints DetectEndpoints()
         {
             var ep = new NetworkEndpoints();
@@ -148,7 +213,6 @@ namespace AIKeepAlivePower
                         if (b[0] == 127 || (b[0] == 169 && b[1] == 254)) continue;
                         string ip = ua.Address.ToString();
 
-                        // Tailscale CGNAT range: 100.64.0.0/10
                         bool isCgnat = (b[0] == 100 && b[1] >= 64 && b[1] <= 127);
                         if (isTailscaleAdapter || isCgnat)
                         {
@@ -201,6 +265,10 @@ namespace AIKeepAlivePower
     internal static class PowerEngine
     {
         public static readonly object SyncLock = new object();
+        private const string StateMutexName = "Local\\AIKeepAlivePower_StateLock_v1";
+        private static readonly string PowerCfgExePath = Path.Combine(
+            Environment.GetFolderPath(Environment.SpecialFolder.System),
+            "powercfg.exe");
 
         public const string AiSchemeName = "AI 远程常驻";
         public const string AiSchemeDesc = "专为 AI 远程连接优化：插电永不睡眠/不息屏/合盖不休眠/Wi-Fi最高性能/空闲CPU低频降热；拔电自动恢复睡眠保护";
@@ -241,16 +309,68 @@ namespace AIKeepAlivePower
 
         private static readonly Regex HexValRegex = new Regex(@"0x([0-9a-fA-F]{8})", RegexOptions.Compiled);
 
+        private static readonly object StatusCacheLock = new object();
+        private static string _cachedStatusJson;
+        private static DateTime _cachedStatusAtUtc = DateTime.MinValue;
+
         public static string StatePath
         {
             get { return Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "state.json"); }
+        }
+
+        private static string StateBackupPath
+        {
+            get { return Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "state.json.bak"); }
+        }
+
+        public static void InvalidateStatusCache()
+        {
+            lock (StatusCacheLock)
+            {
+                _cachedStatusJson = null;
+                _cachedStatusAtUtc = DateTime.MinValue;
+            }
+        }
+
+        private static T WithCrossProcessStateLock<T>(Func<T> action)
+        {
+            lock (SyncLock)
+            {
+                using (var mutex = new Mutex(false, StateMutexName))
+                {
+                    bool acquired = false;
+                    try
+                    {
+                        try
+                        {
+                            acquired = mutex.WaitOne(5000);
+                        }
+                        catch (AbandonedMutexException)
+                        {
+                            acquired = true;
+                        }
+                        if (!acquired)
+                        {
+                            throw new TimeoutException("等待 state.json 跨进程锁超时。");
+                        }
+                        return action();
+                    }
+                    finally
+                    {
+                        if (acquired)
+                        {
+                            try { mutex.ReleaseMutex(); } catch { }
+                        }
+                    }
+                }
+            }
         }
 
         private static int RunPowerCfg(string args, out string output)
         {
             var psi = new ProcessStartInfo
             {
-                FileName = "powercfg.exe",
+                FileName = PowerCfgExePath,
                 Arguments = args,
                 UseShellExecute = false,
                 RedirectStandardOutput = true,
@@ -258,44 +378,84 @@ namespace AIKeepAlivePower
                 CreateNoWindow = true
             };
 
-            using (var proc = Process.Start(psi))
+            var stderrBuf = new StringBuilder();
+            using (var proc = new Process { StartInfo = psi })
             {
+                proc.ErrorDataReceived += delegate(object sender, DataReceivedEventArgs e)
+                {
+                    if (e.Data != null)
+                    {
+                        lock (stderrBuf) { stderrBuf.AppendLine(e.Data); }
+                    }
+                };
+
+                proc.Start();
+                proc.BeginErrorReadLine();
                 string stdout = proc.StandardOutput.ReadToEnd();
-                string stderr = proc.StandardError.ReadToEnd();
-                proc.WaitForExit(10000);
+
+                if (!proc.WaitForExit(10000))
+                {
+                    try { proc.Kill(); } catch { }
+                    try { proc.WaitForExit(2000); } catch { }
+                    throw new TimeoutException("powercfg.exe 执行超时: " + args);
+                }
+                // Wait for async stderr event handler to drain completely
+                proc.WaitForExit();
+
+                string stderr;
+                lock (stderrBuf) { stderr = stderrBuf.ToString(); }
                 output = string.IsNullOrEmpty(stderr) ? stdout : (stdout + Environment.NewLine + stderr);
                 return proc.ExitCode;
             }
         }
 
+        private static AppState TryParseStateFile(string path)
+        {
+            if (!File.Exists(path)) return null;
+            string raw = File.ReadAllText(path, Encoding.UTF8);
+            if (string.IsNullOrWhiteSpace(raw) || !raw.TrimStart().StartsWith("{")) return null;
+
+            var state = new AppState();
+            state.AiSchemeGuid = JsonMini.ExtractString(raw, "aiSchemeGuid");
+            state.PreviousSchemeGuid = JsonMini.ExtractString(raw, "previousSchemeGuid");
+            state.PreviousSchemeName = JsonMini.ExtractString(raw, "previousSchemeName");
+            bool? remEnabled = JsonMini.ExtractBool(raw, "remoteEnabled");
+            if (remEnabled.HasValue) state.RemoteEnabled = remEnabled.Value;
+            int? remPort = JsonMini.ExtractInt(raw, "remotePort");
+            if (remPort.HasValue && remPort.Value >= 1024 && remPort.Value <= 65535) state.RemotePort = remPort.Value;
+            state.RemoteToken = JsonMini.ExtractString(raw, "remoteToken");
+            bool? tsOnly = JsonMini.ExtractBool(raw, "remoteTailscaleOnly");
+            if (tsOnly.HasValue) state.RemoteTailscaleOnly = tsOnly.Value;
+            return state;
+        }
+
         public static AppState LoadState()
         {
-            lock (SyncLock)
+            return WithCrossProcessStateLock(delegate
             {
-                var state = new AppState();
                 try
                 {
-                    if (!File.Exists(StatePath)) return state;
-                    string raw = File.ReadAllText(StatePath, Encoding.UTF8);
-                    state.AiSchemeGuid = JsonMini.ExtractString(raw, "aiSchemeGuid");
-                    state.PreviousSchemeGuid = JsonMini.ExtractString(raw, "previousSchemeGuid");
-                    state.PreviousSchemeName = JsonMini.ExtractString(raw, "previousSchemeName");
-                    bool? remEnabled = JsonMini.ExtractBool(raw, "remoteEnabled");
-                    if (remEnabled.HasValue) state.RemoteEnabled = remEnabled.Value;
-                    int? remPort = JsonMini.ExtractInt(raw, "remotePort");
-                    if (remPort.HasValue && remPort.Value >= 1024 && remPort.Value <= 65535) state.RemotePort = remPort.Value;
-                    state.RemoteToken = JsonMini.ExtractString(raw, "remoteToken");
+                    var primary = TryParseStateFile(StatePath);
+                    if (primary != null) return primary;
                 }
                 catch
                 {
                 }
-                return state;
-            }
+                try
+                {
+                    var backup = TryParseStateFile(StateBackupPath);
+                    if (backup != null) return backup;
+                }
+                catch
+                {
+                }
+                return new AppState();
+            });
         }
 
         public static void SaveState(AppState state)
         {
-            lock (SyncLock)
+            WithCrossProcessStateLock(delegate
             {
                 var sb = new StringBuilder();
                 sb.AppendLine("{");
@@ -304,10 +464,22 @@ namespace AIKeepAlivePower
                 sb.AppendFormat("  \"previousSchemeName\": \"{0}\",{1}", JsonMini.Escape(state.PreviousSchemeName ?? ""), Environment.NewLine);
                 sb.AppendFormat("  \"remoteEnabled\": {0},{1}", state.RemoteEnabled ? "true" : "false", Environment.NewLine);
                 sb.AppendFormat("  \"remotePort\": {0},{1}", state.RemotePort > 0 ? state.RemotePort : 18765, Environment.NewLine);
-                sb.AppendFormat("  \"remoteToken\": \"{0}\"{1}", JsonMini.Escape(state.RemoteToken ?? ""), Environment.NewLine);
+                sb.AppendFormat("  \"remoteToken\": \"{0}\",{1}", JsonMini.Escape(state.RemoteToken ?? ""), Environment.NewLine);
+                sb.AppendFormat("  \"remoteTailscaleOnly\": {0}{1}", state.RemoteTailscaleOnly ? "true" : "false", Environment.NewLine);
                 sb.AppendLine("}");
-                File.WriteAllText(StatePath, sb.ToString(), new UTF8Encoding(false));
-            }
+
+                string tmpPath = StatePath + ".tmp." + Process.GetCurrentProcess().Id;
+                File.WriteAllText(tmpPath, sb.ToString(), new UTF8Encoding(false));
+                if (File.Exists(StatePath))
+                {
+                    File.Replace(tmpPath, StatePath, StateBackupPath, true);
+                }
+                else
+                {
+                    File.Move(tmpPath, StatePath);
+                }
+                return true;
+            });
         }
 
         public static List<PowerSchemeInfo> GetPowerSchemes()
@@ -391,6 +563,8 @@ namespace AIKeepAlivePower
                 var active = GetActiveScheme();
 
                 string aiGuid = null;
+                bool createdNewScheme = false;
+
                 if (!string.IsNullOrEmpty(state.AiSchemeGuid))
                 {
                     foreach (var s in schemes)
@@ -426,12 +600,43 @@ namespace AIKeepAlivePower
                         throw new InvalidOperationException("无法解析新电源方案 GUID: " + dupOut.Trim());
                     }
                     aiGuid = m.Groups[1].Value.ToLowerInvariant();
+                    createdNewScheme = true;
                 }
 
-                string renameOut;
-                if (RunPowerCfg(string.Format("/changename {0} \"{1}\" \"{2}\"", aiGuid, AiSchemeName, AiSchemeDesc), out renameOut) != 0)
+                try
                 {
-                    throw new InvalidOperationException("重命名电源方案失败: " + renameOut.Trim());
+                    string renameOut;
+                    if (RunPowerCfg(string.Format("/changename {0} \"{1}\" \"{2}\"", aiGuid, AiSchemeName, AiSchemeDesc), out renameOut) != 0)
+                    {
+                        throw new InvalidOperationException("重命名电源方案失败: " + renameOut.Trim());
+                    }
+
+                    SetPowerValue(aiGuid, GuidSubSleep,     GuidStandbyIdle,   0,   300);
+                    SetPowerValue(aiGuid, GuidSubSleep,     GuidHibernateIdle, 0,   0);
+                    SetPowerValue(aiGuid, GuidSubSleep,     GuidUnattendSleep, 0,   120);
+                    SetPowerValue(aiGuid, GuidSubVideo,     GuidVideoIdle,     0,   240);
+                    SetPowerValue(aiGuid, GuidSubVideo,     GuidVideoConLock,  0,   30);
+                    SetPowerValue(aiGuid, GuidSubButtons,   GuidLidAction,     0,   1);
+                    SetPowerValue(aiGuid, GuidSubWlan,      GuidWlanSaving,    0,   2);
+                    SetPowerValue(aiGuid, GuidSubDisk,      GuidDiskIdle,      0,   60);
+                    SetPowerValue(aiGuid, GuidSubUsb,       GuidUsbSuspend,    0,   1);
+                    SetPowerValue(aiGuid, GuidSubProcessor, GuidProcMin,       5,   5);
+                    SetPowerValue(aiGuid, GuidSubProcessor, GuidProcMax,       100, 100);
+
+                    string actOut;
+                    if (RunPowerCfg("/setactive " + aiGuid, out actOut) != 0)
+                    {
+                        throw new InvalidOperationException("激活「AI 远程常驻」失败: " + actOut.Trim());
+                    }
+                }
+                catch
+                {
+                    if (createdNewScheme && !string.IsNullOrEmpty(aiGuid))
+                    {
+                        string ignoreOut;
+                        try { RunPowerCfg("/delete " + aiGuid, out ignoreOut); } catch { }
+                    }
+                    throw;
                 }
 
                 string prevGuid = state.PreviousSchemeGuid;
@@ -451,24 +656,7 @@ namespace AIKeepAlivePower
                 state.PreviousSchemeGuid = prevGuid;
                 state.PreviousSchemeName = prevName;
                 SaveState(state);
-
-                SetPowerValue(aiGuid, GuidSubSleep,     GuidStandbyIdle,   0,   300);
-                SetPowerValue(aiGuid, GuidSubSleep,     GuidHibernateIdle, 0,   0);
-                SetPowerValue(aiGuid, GuidSubSleep,     GuidUnattendSleep, 0,   120);
-                SetPowerValue(aiGuid, GuidSubVideo,     GuidVideoIdle,     0,   240);
-                SetPowerValue(aiGuid, GuidSubVideo,     GuidVideoConLock,  0,   30);
-                SetPowerValue(aiGuid, GuidSubButtons,   GuidLidAction,     0,   1);
-                SetPowerValue(aiGuid, GuidSubWlan,      GuidWlanSaving,    0,   2);
-                SetPowerValue(aiGuid, GuidSubDisk,      GuidDiskIdle,      0,   60);
-                SetPowerValue(aiGuid, GuidSubUsb,       GuidUsbSuspend,    0,   1);
-                SetPowerValue(aiGuid, GuidSubProcessor, GuidProcMin,       5,   5);
-                SetPowerValue(aiGuid, GuidSubProcessor, GuidProcMax,       100, 100);
-
-                string actOut;
-                if (RunPowerCfg("/setactive " + aiGuid, out actOut) != 0)
-                {
-                    throw new InvalidOperationException("激活「AI 远程常驻」失败: " + actOut.Trim());
-                }
+                InvalidateStatusCache();
             }
         }
 
@@ -498,6 +686,7 @@ namespace AIKeepAlivePower
                     }
                 }
 
+                InvalidateStatusCache();
                 return GetActiveScheme();
             }
         }
@@ -592,8 +781,19 @@ namespace AIKeepAlivePower
             return result;
         }
 
-        public static string BuildStatusJson()
+        public static string BuildStatusJson(bool allowCache)
         {
+            if (allowCache)
+            {
+                lock (StatusCacheLock)
+                {
+                    if (_cachedStatusJson != null && (DateTime.UtcNow - _cachedStatusAtUtc).TotalSeconds < 2.0)
+                    {
+                        return _cachedStatusJson;
+                    }
+                }
+            }
+
             var active = GetActiveScheme();
             var state = LoadState();
             var ps = SystemInformation.PowerStatus;
@@ -660,10 +860,17 @@ namespace AIKeepAlivePower
             sb.Append("],");
             sb.AppendFormat("\"timestamp\":\"{0}\"", DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss"));
             sb.Append("}");
-            return sb.ToString();
+
+            string built = sb.ToString();
+            lock (StatusCacheLock)
+            {
+                _cachedStatusJson = built;
+                _cachedStatusAtUtc = DateTime.UtcNow;
+            }
+            return built;
         }
 
-        public static string BuildStatusReport()
+        public static string BuildStatusReport(string lastError)
         {
             var active = GetActiveScheme();
             var state = LoadState();
@@ -689,9 +896,14 @@ namespace AIKeepAlivePower
                 onAc ? "已插电 (AC)" : "使用电池 (DC) — 提示：挂机请插电源",
                 pct,
                 Environment.NewLine);
+            string scopeDesc = state.RemoteTailscaleOnly ? "仅 Tailscale + 本机" : "Tailscale + 局域网 + 本机";
             sb.AppendFormat("手机远程控制：{0}{1}",
-                state.RemoteEnabled ? ("已开启（端口 " + state.RemotePort + "）") : "未开启（可在托盘右键菜单启用）",
+                state.RemoteEnabled ? ("已开启（端口 " + state.RemotePort + " · " + scopeDesc + "）") : "未开启（可在托盘右键菜单启用）",
                 Environment.NewLine);
+            if (!string.IsNullOrEmpty(lastError))
+            {
+                sb.AppendFormat("最近后台提示：{0}{1}", lastError, Environment.NewLine);
+            }
             sb.AppendLine();
 
             string g = active.Guid;
@@ -732,15 +944,24 @@ namespace AIKeepAlivePower
 
     internal sealed class RemoteApiServer : IDisposable
     {
+        private const int MaxConcurrentConnections = 4;
+        private const int MaxRequestsPerWindow = 20;
+        private static readonly TimeSpan RateWindow = TimeSpan.FromSeconds(10);
+
         private TcpListener _listener;
         private Thread _acceptThread;
         private volatile bool _running;
         private int _port;
-        private string _token;
+        private volatile string _token;
+        private volatile bool _tailscaleOnly;
         private readonly Action _onPowerChanged;
+        private readonly SemaphoreSlim _connGate = new SemaphoreSlim(MaxConcurrentConnections, MaxConcurrentConnections);
+        private readonly object _rateLock = new object();
+        private readonly Dictionary<string, Queue<DateTime>> _ipHits = new Dictionary<string, Queue<DateTime>>();
 
         public bool IsRunning { get { return _running; } }
         public int Port { get { return _port; } }
+        public bool TailscaleOnly { get { return _tailscaleOnly; } }
         public string LastError { get; private set; }
 
         public RemoteApiServer(Action onPowerChanged)
@@ -748,16 +969,17 @@ namespace AIKeepAlivePower
             _onPowerChanged = onPowerChanged;
         }
 
-        public bool Start(int port, string token)
+        public bool Start(int port, string token, bool tailscaleOnly)
         {
             Stop();
             LastError = null;
             _port = port;
             _token = token;
+            _tailscaleOnly = tailscaleOnly;
             try
             {
                 _listener = new TcpListener(IPAddress.Any, port);
-                _listener.Start();
+                _listener.Start(8);
                 _running = true;
                 _acceptThread = new Thread(AcceptLoop)
                 {
@@ -780,6 +1002,11 @@ namespace AIKeepAlivePower
             _token = token;
         }
 
+        public void UpdateTailscaleOnly(bool tailscaleOnly)
+        {
+            _tailscaleOnly = tailscaleOnly;
+        }
+
         public void Stop()
         {
             _running = false;
@@ -793,6 +1020,28 @@ namespace AIKeepAlivePower
             _listener = null;
         }
 
+        private bool IsRateLimited(string ipKey)
+        {
+            lock (_rateLock)
+            {
+                DateTime now = DateTime.UtcNow;
+                Queue<DateTime> q;
+                if (!_ipHits.TryGetValue(ipKey, out q))
+                {
+                    if (_ipHits.Count > 64) _ipHits.Clear();
+                    q = new Queue<DateTime>();
+                    _ipHits[ipKey] = q;
+                }
+                while (q.Count > 0 && (now - q.Peek()) > RateWindow)
+                {
+                    q.Dequeue();
+                }
+                if (q.Count >= MaxRequestsPerWindow) return true;
+                q.Enqueue(now);
+                return false;
+            }
+        }
+
         private void AcceptLoop()
         {
             while (_running)
@@ -800,6 +1049,11 @@ namespace AIKeepAlivePower
                 try
                 {
                     var client = _listener.AcceptTcpClient();
+                    if (!_connGate.Wait(0))
+                    {
+                        try { client.Close(); } catch { }
+                        continue;
+                    }
                     ThreadPool.QueueUserWorkItem(HandleClient, client);
                 }
                 catch
@@ -812,15 +1066,46 @@ namespace AIKeepAlivePower
 
         private void HandleClient(object obj)
         {
-            using (var client = (TcpClient)obj)
+            try
             {
-                try
+                using (var client = (TcpClient)obj)
                 {
-                    client.ReceiveTimeout = 5000;
-                    client.SendTimeout = 5000;
+                    var remoteEp = client.Client.RemoteEndPoint as IPEndPoint;
+                    IPAddress remoteIp = remoteEp != null ? remoteEp.Address : null;
+                    if (!NetworkHelper.IsAllowedRemoteClient(remoteIp, _tailscaleOnly))
+                    {
+                        try
+                        {
+                            using (var s = client.GetStream())
+                            {
+                                WriteResponse(s, "403 Forbidden", "application/json; charset=utf-8",
+                                    "{\"ok\":false,\"error\":\"source_ip_not_allowed\"}");
+                            }
+                        }
+                        catch { }
+                        return;
+                    }
+
+                    string ipKey = remoteIp.ToString();
+                    if (IsRateLimited(ipKey))
+                    {
+                        try
+                        {
+                            using (var s = client.GetStream())
+                            {
+                                WriteResponse(s, "429 Too Many Requests", "application/json; charset=utf-8",
+                                    "{\"ok\":false,\"error\":\"rate_limited\"}");
+                            }
+                        }
+                        catch { }
+                        return;
+                    }
+
+                    client.ReceiveTimeout = 2000;
+                    client.SendTimeout = 3000;
                     using (var stream = client.GetStream())
                     {
-                        string requestText = ReadHttpHeaders(stream);
+                        string requestText = ReadHttpHeadersWithDeadline(stream, 3000);
                         if (string.IsNullOrEmpty(requestText)) return;
 
                         string[] lines = requestText.Split(new[] { "\r\n" }, StringSplitOptions.None);
@@ -845,16 +1130,35 @@ namespace AIKeepAlivePower
                             }
                         }
 
-                        if (method == "OPTIONS")
+                        // Strict Host header validation (anti-DNS-rebinding)
+                        string hostHeader;
+                        if (!headers.TryGetValue("Host", out hostHeader) ||
+                            !NetworkHelper.IsAllowedHostHeader(hostHeader, _port))
                         {
-                            WriteResponse(stream, "204 No Content", "text/plain; charset=utf-8", "");
+                            WriteResponse(stream, "403 Forbidden", "application/json; charset=utf-8",
+                                "{\"ok\":false,\"error\":\"invalid_host\"}");
                             return;
+                        }
+
+                        // Reject cross-origin browser requests (no wildcard CORS)
+                        string originHeader;
+                        if (headers.TryGetValue("Origin", out originHeader) && !string.IsNullOrEmpty(originHeader))
+                        {
+                            string expectedHttpOrigin = "http://" + hostHeader.Trim();
+                            string expectedHttpsOrigin = "https://" + hostHeader.Trim();
+                            if (!string.Equals(originHeader, expectedHttpOrigin, StringComparison.OrdinalIgnoreCase) &&
+                                !string.Equals(originHeader, expectedHttpsOrigin, StringComparison.OrdinalIgnoreCase))
+                            {
+                                WriteResponse(stream, "403 Forbidden", "application/json; charset=utf-8",
+                                    "{\"ok\":false,\"error\":\"cross_origin_forbidden\"}");
+                                return;
+                            }
                         }
 
                         if (method == "GET" && path == "/api/ping")
                         {
                             WriteResponse(stream, "200 OK", "application/json; charset=utf-8",
-                                "{\"ok\":true,\"service\":\"ai-keepalive-power\",\"version\":\"2.0\"}");
+                                "{\"ok\":true,\"service\":\"ai-keepalive-power\",\"version\":\"2.1\"}");
                             return;
                         }
 
@@ -864,7 +1168,6 @@ namespace AIKeepAlivePower
                             return;
                         }
 
-                        // Strict Bearer / X-Auth-Token check for all control and status APIs
                         string suppliedToken = null;
                         string authHeader;
                         if (headers.TryGetValue("Authorization", out authHeader) &&
@@ -890,7 +1193,7 @@ namespace AIKeepAlivePower
 
                         if (method == "GET" && path == "/api/status")
                         {
-                            WriteResponse(stream, "200 OK", "application/json; charset=utf-8", PowerEngine.BuildStatusJson());
+                            WriteResponse(stream, "200 OK", "application/json; charset=utf-8", PowerEngine.BuildStatusJson(true));
                             return;
                         }
 
@@ -898,7 +1201,7 @@ namespace AIKeepAlivePower
                         {
                             PowerEngine.EnableAiMode();
                             if (_onPowerChanged != null) _onPowerChanged();
-                            WriteResponse(stream, "200 OK", "application/json; charset=utf-8", PowerEngine.BuildStatusJson());
+                            WriteResponse(stream, "200 OK", "application/json; charset=utf-8", PowerEngine.BuildStatusJson(false));
                             return;
                         }
 
@@ -906,7 +1209,7 @@ namespace AIKeepAlivePower
                         {
                             PowerEngine.RestoreDailyMode();
                             if (_onPowerChanged != null) _onPowerChanged();
-                            WriteResponse(stream, "200 OK", "application/json; charset=utf-8", PowerEngine.BuildStatusJson());
+                            WriteResponse(stream, "200 OK", "application/json; charset=utf-8", PowerEngine.BuildStatusJson(false));
                             return;
                         }
 
@@ -914,18 +1217,26 @@ namespace AIKeepAlivePower
                             "{\"ok\":false,\"error\":\"not_found\"}");
                     }
                 }
-                catch
-                {
-                }
+            }
+            catch
+            {
+            }
+            finally
+            {
+                try { _connGate.Release(); } catch { }
             }
         }
 
-        private static string ReadHttpHeaders(NetworkStream stream)
+        private static string ReadHttpHeadersWithDeadline(NetworkStream stream, int maxTotalMs)
         {
             byte[] buf = new byte[4096];
             int total = 0;
-            while (total < buf.Length)
+            var sw = Stopwatch.StartNew();
+            while (total < buf.Length && sw.ElapsedMilliseconds < maxTotalMs)
             {
+                int remaining = (int)(maxTotalMs - sw.ElapsedMilliseconds);
+                if (remaining <= 0) break;
+                stream.ReadTimeout = Math.Min(remaining, 1500);
                 int n = stream.Read(buf, total, buf.Length - total);
                 if (n <= 0) break;
                 total += n;
@@ -933,7 +1244,7 @@ namespace AIKeepAlivePower
                 int idx = s.IndexOf("\r\n\r\n", StringComparison.Ordinal);
                 if (idx >= 0) return s.Substring(0, idx);
             }
-            return total > 0 ? Encoding.UTF8.GetString(buf, 0, total) : null;
+            return null;
         }
 
         private static void WriteResponse(NetworkStream stream, string status, string contentType, string body)
@@ -943,9 +1254,8 @@ namespace AIKeepAlivePower
                 "HTTP/1.1 {0}\r\n" +
                 "Content-Type: {1}\r\n" +
                 "Content-Length: {2}\r\n" +
-                "Access-Control-Allow-Origin: *\r\n" +
-                "Access-Control-Allow-Headers: Authorization, X-Auth-Token, Content-Type\r\n" +
-                "Access-Control-Allow-Methods: GET, POST, OPTIONS\r\n" +
+                "X-Content-Type-Options: nosniff\r\n" +
+                "X-Frame-Options: DENY\r\n" +
                 "Cache-Control: no-store\r\n" +
                 "Connection: close\r\n\r\n",
                 status, contentType, bodyBytes.Length);
@@ -965,13 +1275,13 @@ namespace AIKeepAlivePower
                 "input{background:#0d1117;color:#e6edf3;}button{cursor:pointer;border:none;font-weight:600;color:#fff;background:#10b981;}" +
                 "button.sec{background:#475569;}pre{background:#0d1117;border:1px solid #30363d;border-radius:9px;padding:10px;white-space:pre-wrap;font-size:13px;line-height:1.5;}</style></head><body>" +
                 "<div class='card'><h2>AI 远程常驻 · 网页控制台</h2>" +
-                "<input id='tok' placeholder='粘贴电脑端访问 Token'/>" +
+                "<input id='tok' type='password' placeholder='粘贴电脑端访问 Token'/>" +
                 "<button onclick='act(\"GET\",\"/api/status\")'>刷新电脑状态</button>" +
                 "<button onclick='act(\"POST\",\"/api/enable\")'>开启 AI 远程常驻（合盖不休眠）</button>" +
                 "<button class='sec' onclick='act(\"POST\",\"/api/restore\")'>恢复日常电源模式</button>" +
-                "<pre id='out'>请输入电脑托盘中的访问 Token 后点击刷新。</pre></div>" +
-                "<script>const tokEl=document.getElementById('tok');tokEl.value=localStorage.getItem('akp_tok')||'';" +
-                "async function act(m,p){const t=tokEl.value.trim();localStorage.setItem('akp_tok',t);" +
+                "<pre id='out'>请输入电脑托盘中的访问 Token 后点击刷新（建议通过 Tailscale 加密隧道访问）。</pre></div>" +
+                "<script>const tokEl=document.getElementById('tok');tokEl.value=sessionStorage.getItem('akp_tok')||'';" +
+                "async function act(m,p){const t=tokEl.value.trim();sessionStorage.setItem('akp_tok',t);" +
                 "const out=document.getElementById('out');out.textContent='请求中...';" +
                 "try{const r=await fetch(p,{method:m,headers:{'Authorization':'Bearer '+t}});" +
                 "const d=await r.json();if(!r.ok){out.textContent='鉴权失败或错误: '+JSON.stringify(d);return;}" +
@@ -984,6 +1294,7 @@ namespace AIKeepAlivePower
         public void Dispose()
         {
             Stop();
+            try { _connGate.Dispose(); } catch { }
         }
     }
 
@@ -1089,11 +1400,13 @@ namespace AIKeepAlivePower
         private readonly Button _toggleBtn;
         private readonly Action _onToggle;
         private readonly Func<bool> _isAiActive;
+        private readonly Func<string> _getLastError;
 
-        public StatusDialog(Action onToggle, Func<bool> isAiActive)
+        public StatusDialog(Action onToggle, Func<bool> isAiActive, Func<string> getLastError)
         {
             _onToggle = onToggle;
             _isAiActive = isAiActive;
+            _getLastError = getLastError;
 
             Text = "AI 远程常驻 · 电源与合盖状态";
             StartPosition = FormStartPosition.CenterScreen;
@@ -1170,7 +1483,7 @@ namespace AIKeepAlivePower
 
         public void RefreshReport()
         {
-            _reportBox.Text = PowerEngine.BuildStatusReport();
+            _reportBox.Text = PowerEngine.BuildStatusReport(_getLastError());
             _reportBox.SelectionStart = 0;
             _reportBox.SelectionLength = 0;
 
@@ -1203,7 +1516,7 @@ namespace AIKeepAlivePower
             FormBorderStyle = FormBorderStyle.FixedDialog;
             MaximizeBox = false;
             MinimizeBox = false;
-            ClientSize = new Size(640, 410);
+            ClientSize = new Size(640, 420);
             BackColor = Color.FromArgb(24, 28, 36);
             ForeColor = Color.FromArgb(230, 237, 243);
             Font = new Font("Microsoft YaHei UI", 9.5f);
@@ -1218,12 +1531,12 @@ namespace AIKeepAlivePower
                 ForeColor = Color.FromArgb(224, 232, 240),
                 Font = new Font("Consolas", 9.5f),
                 Location = new Point(16, 16),
-                Size = new Size(608, 334)
+                Size = new Size(608, 344)
             };
 
             _toggleRemoteBtn = new Button
             {
-                Location = new Point(16, 362),
+                Location = new Point(16, 372),
                 Size = new Size(146, 32),
                 FlatStyle = FlatStyle.Flat,
                 ForeColor = Color.White,
@@ -1239,7 +1552,7 @@ namespace AIKeepAlivePower
             _copyPairBtn = new Button
             {
                 Text = "复制安卓配对码",
-                Location = new Point(172, 362),
+                Location = new Point(172, 372),
                 Size = new Size(140, 32),
                 FlatStyle = FlatStyle.Flat,
                 BackColor = Color.FromArgb(37, 99, 235),
@@ -1260,7 +1573,7 @@ namespace AIKeepAlivePower
             var regenBtn = new Button
             {
                 Text = "重置 Token",
-                Location = new Point(322, 362),
+                Location = new Point(322, 372),
                 Size = new Size(102, 32),
                 FlatStyle = FlatStyle.Flat,
                 BackColor = Color.FromArgb(71, 85, 105),
@@ -1277,7 +1590,7 @@ namespace AIKeepAlivePower
             var refreshBtn = new Button
             {
                 Text = "刷新网卡",
-                Location = new Point(434, 362),
+                Location = new Point(434, 372),
                 Size = new Size(90, 32),
                 FlatStyle = FlatStyle.Flat,
                 BackColor = Color.FromArgb(48, 56, 68),
@@ -1290,7 +1603,7 @@ namespace AIKeepAlivePower
             var closeBtn = new Button
             {
                 Text = "关闭",
-                Location = new Point(534, 362),
+                Location = new Point(534, 372),
                 Size = new Size(90, 32),
                 FlatStyle = FlatStyle.Flat,
                 BackColor = Color.FromArgb(48, 56, 68),
@@ -1335,6 +1648,7 @@ namespace AIKeepAlivePower
 
             var sb = new StringBuilder();
             sb.AppendFormat("远程接口状态  ：{0}{1}", running ? ("运行中（监听端口 " + port + "）") : "已停止", Environment.NewLine);
+            sb.AppendFormat("访问来源限制  ：{0}{1}", state.RemoteTailscaleOnly ? "仅限 Tailscale (100.64.0.0/10) 与本机（推荐，防局域网嗅探）" : "Tailscale + 局域网 + 本机（公网已拦截）", Environment.NewLine);
             sb.AppendFormat("本机主机名    ：{0}{1}", Environment.MachineName, Environment.NewLine);
             sb.AppendFormat("Tailscale 地址：{0}{1}", tsUrl, Environment.NewLine);
             sb.AppendFormat("局域网地址    ：{0}{1}", lanUrl, Environment.NewLine);
@@ -1343,11 +1657,10 @@ namespace AIKeepAlivePower
             sb.AppendLine("安卓一键配对码（点击下方「复制安卓配对码」发送给手机）：");
             sb.AppendLine("  " + _latestPairUri);
             sb.AppendLine();
-            sb.AppendLine("说明：");
-            sb.AppendLine("  1. 同 Wi-Fi 直接用「局域网地址」，无需任何额外软件；");
-            sb.AppendLine("  2. 手机和电脑装好免费 Tailscale 后，点「刷新网卡」即自动识别 100.x.y.z 地址；");
-            sb.AppendLine("  3. 首次被手机访问时，如 Windows 防火墙弹窗请点「允许访问（专用网络）」；");
-            sb.AppendLine("  4. 除安卓 App 外，手机/电脑浏览器直接打开上述地址也可进入内置网页控制台。");
+            sb.AppendLine("安全提示：");
+            sb.AppendLine("  1. 优先使用 Tailscale 地址（WireGuard 端到端加密），可在右键菜单勾选「仅允许 Tailscale」；");
+            sb.AppendLine("  2. 在公共/不信任 Wi-Fi 下请务必勾选「仅允许 Tailscale」或关闭远程控制；");
+            sb.AppendLine("  3. 已强制校验来源 IP、Host 头与同源策略（无通配 CORS），并内置限流保护。");
 
             _infoBox.Text = sb.ToString();
             _infoBox.SelectionStart = 0;
@@ -1363,13 +1676,14 @@ namespace AIKeepAlivePower
 
     internal sealed class TrayAppContext : ApplicationContext
     {
-        private readonly SynchronizationContext _uiSync;
+        private readonly Control _uiMarshal;
         private readonly NotifyIcon _trayIcon;
         private readonly ContextMenuStrip _menu;
         private readonly ToolStripMenuItem _headerItem;
         private readonly ToolStripMenuItem _enableItem;
         private readonly ToolStripMenuItem _restoreItem;
         private readonly ToolStripMenuItem _remoteItem;
+        private readonly ToolStripMenuItem _tailscaleOnlyItem;
         private readonly ToolStripMenuItem _startupItem;
         private readonly System.Windows.Forms.Timer _syncTimer;
         private readonly RemoteApiServer _remoteServer;
@@ -1381,10 +1695,15 @@ namespace AIKeepAlivePower
         private StatusDialog _statusDialog;
         private PairingDialog _pairingDialog;
         private bool _currentIsAi;
+        private volatile bool _exiting;
+        private string _lastBgError;
 
         public TrayAppContext()
         {
-            _uiSync = SynchronizationContext.Current;
+            // Force a real HWND on the WinForms UI thread before any background callbacks fire
+            _uiMarshal = new Control();
+            IntPtr _ = _uiMarshal.Handle;
+
             _iconAiAc  = TrayIconFactory.CreateStatusIcon(Color.FromArgb(16, 185, 129), true);
             _iconAiDc  = TrayIconFactory.CreateStatusIcon(Color.FromArgb(245, 158, 11), true);
             _iconDaily = TrayIconFactory.CreateStatusIcon(Color.FromArgb(148, 163, 184), false);
@@ -1402,7 +1721,8 @@ namespace AIKeepAlivePower
 
             _enableItem = new ToolStripMenuItem("开启 AI 远程常驻（插电合盖不休眠）", null, delegate { OnEnableClicked(); });
             _restoreItem = new ToolStripMenuItem("恢复日常电源模式", null, delegate { OnRestoreClicked(); });
-            _remoteItem = new ToolStripMenuItem("开启手机远程控制（Tailscale / 局域网）", null, delegate { OnToggleRemote(); });
+            _remoteItem = new ToolStripMenuItem("开启手机远程控制（端口 18765）", null, delegate { OnToggleRemote(); });
+            _tailscaleOnlyItem = new ToolStripMenuItem("仅允许 Tailscale 与本机访问（更安全）", null, delegate { OnToggleTailscaleOnly(); });
             var pairingItem = new ToolStripMenuItem("手机配对信息与远程地址...", null, delegate { ShowPairingDialog(); });
             var statusItem = new ToolStripMenuItem("查看电源参数与合盖日志...", null, delegate { ShowStatusDialog(); });
             _startupItem = new ToolStripMenuItem("开机自动启动托盘", null, delegate { OnToggleStartup(); });
@@ -1415,6 +1735,7 @@ namespace AIKeepAlivePower
             _menu.Items.Add(_restoreItem);
             _menu.Items.Add(new ToolStripSeparator());
             _menu.Items.Add(_remoteItem);
+            _menu.Items.Add(_tailscaleOnlyItem);
             _menu.Items.Add(pairingItem);
             _menu.Items.Add(statusItem);
             _menu.Items.Add(_startupItem);
@@ -1433,7 +1754,6 @@ namespace AIKeepAlivePower
 
             SystemEvents.PowerModeChanged += OnSystemPowerModeChanged;
 
-            // Restore remote API server if previously enabled by user
             var initState = PowerEngine.LoadState();
             if (initState.RemoteEnabled)
             {
@@ -1442,7 +1762,10 @@ namespace AIKeepAlivePower
                     initState.RemoteToken = NetworkHelper.GenerateSecureToken();
                     PowerEngine.SaveState(initState);
                 }
-                _remoteServer.Start(initState.RemotePort > 0 ? initState.RemotePort : 18765, initState.RemoteToken);
+                if (!_remoteServer.Start(initState.RemotePort > 0 ? initState.RemotePort : 18765, initState.RemoteToken, initState.RemoteTailscaleOnly))
+                {
+                    _lastBgError = "远程接口启动失败: " + _remoteServer.LastError;
+                }
             }
 
             _syncTimer = new System.Windows.Forms.Timer { Interval = 30000 };
@@ -1453,16 +1776,33 @@ namespace AIKeepAlivePower
             TrimMemory();
         }
 
+        private void RunOnUiThread(Action action)
+        {
+            if (_exiting || _uiMarshal.IsDisposed || !_uiMarshal.IsHandleCreated) return;
+            try
+            {
+                if (_uiMarshal.InvokeRequired)
+                {
+                    _uiMarshal.BeginInvoke(action);
+                }
+                else
+                {
+                    action();
+                }
+            }
+            catch (Exception ex)
+            {
+                _lastBgError = "UI 线程调度异常: " + ex.Message;
+            }
+        }
+
         private void OnRemotePowerChanged()
         {
-            if (_uiSync != null)
+            RunOnUiThread(delegate
             {
-                _uiSync.Post(delegate
-                {
-                    RefreshState();
-                    if (_statusDialog != null && !_statusDialog.IsDisposed) _statusDialog.RefreshReport();
-                }, null);
-            }
+                RefreshState();
+                if (_statusDialog != null && !_statusDialog.IsDisposed) _statusDialog.RefreshReport();
+            });
         }
 
         private void OnTrayMouseClick(object sender, MouseEventArgs e)
@@ -1475,11 +1815,17 @@ namespace AIKeepAlivePower
 
         private void OnSystemPowerModeChanged(object sender, PowerModeChangedEventArgs e)
         {
-            RefreshState();
+            RunOnUiThread(delegate
+            {
+                PowerEngine.InvalidateStatusCache();
+                RefreshState();
+                if (_statusDialog != null && !_statusDialog.IsDisposed) _statusDialog.RefreshReport();
+            });
         }
 
         private void RefreshState()
         {
+            if (_exiting) return;
             try
             {
                 var active = PowerEngine.GetActiveScheme();
@@ -1518,6 +1864,7 @@ namespace AIKeepAlivePower
                 _enableItem.Checked = isAi;
                 _restoreItem.Checked = !isAi;
                 _remoteItem.Checked = _remoteServer.IsRunning;
+                _tailscaleOnlyItem.Checked = state.RemoteTailscaleOnly;
                 if (!string.IsNullOrEmpty(state.PreviousSchemeName))
                 {
                     _restoreItem.Text = "恢复日常电源模式（" + state.PreviousSchemeName + "）";
@@ -1528,9 +1875,11 @@ namespace AIKeepAlivePower
                 }
 
                 _startupItem.Checked = StartupHelper.IsEnabled();
+                _lastBgError = null;
             }
-            catch
+            catch (Exception ex)
             {
+                _lastBgError = "状态刷新异常: " + ex.Message;
             }
         }
 
@@ -1591,7 +1940,7 @@ namespace AIKeepAlivePower
                     state.RemoteToken = NetworkHelper.GenerateSecureToken();
                 }
                 int port = state.RemotePort > 0 ? state.RemotePort : 18765;
-                if (!_remoteServer.Start(port, state.RemoteToken))
+                if (!_remoteServer.Start(port, state.RemoteToken, state.RemoteTailscaleOnly))
                 {
                     MessageBox.Show("启动远程接口失败（端口 " + port + "）：" + _remoteServer.LastError,
                         "启动失败", MessageBoxButtons.OK, MessageBoxIcon.Error);
@@ -1608,6 +1957,23 @@ namespace AIKeepAlivePower
                     ToolTipIcon.Info);
             }
             TrimMemory();
+        }
+
+        private void OnToggleTailscaleOnly()
+        {
+            var state = PowerEngine.LoadState();
+            state.RemoteTailscaleOnly = !state.RemoteTailscaleOnly;
+            PowerEngine.SaveState(state);
+            _remoteServer.UpdateTailscaleOnly(state.RemoteTailscaleOnly);
+            RefreshState();
+            if (_pairingDialog != null && !_pairingDialog.IsDisposed) _pairingDialog.RefreshInfo();
+            _trayIcon.ShowBalloonTip(
+                2200,
+                "远程访问范围已更新",
+                state.RemoteTailscaleOnly
+                    ? "已切换为仅允许 Tailscale (100.64.0.0/10) 与本机访问。"
+                    : "已允许 Tailscale、同 Wi-Fi 局域网与本机访问。",
+                ToolTipIcon.Info);
         }
 
         private void OnRegenerateToken()
@@ -1652,7 +2018,8 @@ namespace AIKeepAlivePower
                     if (_currentIsAi) OnRestoreClicked();
                     else OnEnableClicked();
                 },
-                delegate { return _currentIsAi; });
+                delegate { return _currentIsAi; },
+                delegate { return _lastBgError; });
             _statusDialog.Icon = _currentIsAi ? _iconAiAc : _iconDaily;
             _statusDialog.FormClosed += delegate
             {
@@ -1690,7 +2057,8 @@ namespace AIKeepAlivePower
         {
             try
             {
-                Process.Start("explorer.exe", AppDomain.CurrentDomain.BaseDirectory);
+                string explorer = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows), "explorer.exe");
+                Process.Start(explorer, AppDomain.CurrentDomain.BaseDirectory);
             }
             catch
             {
@@ -1715,6 +2083,7 @@ namespace AIKeepAlivePower
 
         private void ExitApp()
         {
+            _exiting = true;
             _syncTimer.Stop();
             _syncTimer.Dispose();
             SystemEvents.PowerModeChanged -= OnSystemPowerModeChanged;
@@ -1729,6 +2098,7 @@ namespace AIKeepAlivePower
             _iconAiAc.Dispose();
             _iconAiDc.Dispose();
             _iconDaily.Dispose();
+            _uiMarshal.Dispose();
             ExitThread();
         }
     }

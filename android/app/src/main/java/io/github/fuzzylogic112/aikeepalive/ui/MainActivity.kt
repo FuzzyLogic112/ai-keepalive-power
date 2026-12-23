@@ -101,6 +101,23 @@ class MainActivity : AppCompatActivity() {
         setupLocalTab()
         setupRemoteTab()
         setupBottomNav()
+        handleAutoStartIntent(intent)
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        handleAutoStartIntent(intent)
+    }
+
+    private fun handleAutoStartIntent(intent: Intent?) {
+        if (intent?.getBooleanExtra(EXTRA_AUTO_START_KEEPALIVE, false) == true) {
+            intent.removeExtra(EXTRA_AUTO_START_KEEPALIVE)
+            if (!KeepAliveService.isRunning) {
+                ensureNotificationPermission()
+                KeepAliveService.start(this)
+            }
+        }
     }
 
     override fun onStart() {
@@ -503,5 +520,9 @@ class MainActivity : AppCompatActivity() {
                 }
             }
         }
+    }
+
+    companion object {
+        const val EXTRA_AUTO_START_KEEPALIVE = "extra_auto_start_keepalive"
     }
 }

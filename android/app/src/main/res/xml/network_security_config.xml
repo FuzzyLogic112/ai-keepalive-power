@@ -1,5 +1,13 @@
 <?xml version="1.0" encoding="utf-8"?>
 <network-security-config>
-    <!-- Allow cleartext HTTP for LAN (192.168.x.x) and WireGuard-encrypted Tailscale (100.x.y.z) endpoints -->
-    <base-config cleartextTrafficPermitted="true" />
+    <!--
+      Android network_security_config XML does not support CIDR ranges such as Tailscale CGNAT (100.64.0.0/10)
+      or RFC1918 LAN subnets. Therefore cleartext HTTP is enabled at XML level while PcApiClient.kt enforces
+      strict application-layer host validation blocking cleartext HTTP to all public Internet hosts.
+    -->
+    <base-config cleartextTrafficPermitted="true">
+        <trust-anchors>
+            <certificates src="system" />
+        </trust-anchors>
+    </base-config>
 </network-security-config>

@@ -39,6 +39,7 @@ class PrefsStore(context: Context) {
     fun getNodes(): MutableList<PcNode> {
         val raw = prefs.getString("pc_nodes_json", "[]") ?: "[]"
         val list = mutableListOf<PcNode>()
+        var needsMigration = false
         try {
             val arr = JSONArray(raw)
             for (i in 0 until arr.length()) {
@@ -46,10 +47,17 @@ class PrefsStore(context: Context) {
                 val id = obj.optString("id", "").ifEmpty { UUID.randomUUID().toString() }
                 val name = obj.optString("name", "Windows 电脑")
                 val url = obj.optString("baseUrl", "")
-                val token = obj.optString("token", "")
+                val rawToken = obj.optString("token", "")
+                if (rawToken.isNotEmpty() && !rawToken.startsWith("enc:v1:")) {
+                    needsMigration = true
+                }
+                val token = TokenCrypto.decrypt(rawToken)
                 if (url.isNotBlank()) {
                     list.add(PcNode(id, name, url, token))
                 }
+            }
+            if (needsMigration && list.isNotEmpty()) {
+                saveNodes(list)
             }
         } catch (_: Exception) {
         }
@@ -63,7 +71,7 @@ class PrefsStore(context: Context) {
             obj.put("id", n.id)
             obj.put("name", n.name)
             obj.put("baseUrl", n.baseUrl.trimEnd('/'))
-            obj.put("token", n.token)
+            obj.put("token", TokenCrypto.encrypt(n.token))
             arr.put(obj)
         }
         prefs.edit().putString("pc_nodes_json", arr.toString()).apply()

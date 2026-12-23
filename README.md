@@ -84,7 +84,8 @@ ai-keepalive-power/
 
 ## 安全与使用提醒
 
-- **鉴权与暴露面**：远程接口默认关闭，开启后仅接受匹配的 32 位随机 Token，且只提供固定的电源查询/切换接口；Windows 防火墙首次弹窗请选择「仅允许专用网络」。
+- **鉴权与纵深防御**：远程接口默认关闭，开启后仅接受 32 位随机 Token（恒定时间比对），强制校验来源 IP（仅允许 Tailscale `100.64.0.0/10` / 局域网 / 本机，并支持右键一键切为「仅允许 Tailscale」）、`Host` 头防 DNS 重绑定、同源限制（无通配 CORS）及并发/频率限流；Android 端默认关闭 `allowBackup`、使用 `AndroidKeyStore` AES-256-GCM 硬件加密存储 Token，并拦截对公网地址的明文 HTTP 发送。
+- **一致签名提示**：CI 在配置仓库签名 Secrets（`ANDROID_KEYSTORE_BASE64` / `ANDROID_KEYSTORE_PASSWORD` / `ANDROID_KEY_ALIAS` / `ANDROID_KEY_PASSWORD`）时自动产出正式签名 Release APK（支持覆盖升级），未配置时自动产出 Debug APK，并附带 Windows EXE 与 `SHA256SUMS` 校验和。
 - **国产安卓防杀后台**：首次使用本机保活功能时，请在 App 首页点击「加入电池白名单」，并按手机厂商习惯允许后台无限制运行。
 - **合盖散热与 OEM 快捷键**：插电合盖跑高负载 AI 时请放于硬质桌面保持通风；部分笔记本按 `Fn+Q` 切换性能模式后可能重置系统电源方案，点击托盘或手机端重新开启即可。
 
