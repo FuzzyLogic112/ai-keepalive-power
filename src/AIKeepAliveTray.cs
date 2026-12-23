@@ -20,6 +20,14 @@ namespace AIKeepAlivePower
 {
     internal static class NativeMethods
     {
+        public const uint ES_CONTINUOUS       = 0x80000000;
+        public const uint ES_SYSTEM_REQUIRED  = 0x00000001;
+        public const uint ES_DISPLAY_REQUIRED = 0x00000002;
+
+        public const uint SPI_GETSCREENSAVEACTIVE = 0x0010;
+        public const uint SPI_SETSCREENSAVEACTIVE = 0x0011;
+        public const uint SPIF_SENDCHANGE         = 0x0002;
+
         [DllImport("user32.dll", SetLastError = true)]
         public static extern bool DestroyIcon(IntPtr hIcon);
 
@@ -28,6 +36,15 @@ namespace AIKeepAlivePower
 
         [DllImport("psapi.dll")]
         public static extern bool EmptyWorkingSet(IntPtr hProcess);
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        public static extern uint SetThreadExecutionState(uint esFlags);
+
+        [DllImport("user32.dll", SetLastError = true)]
+        public static extern bool SystemParametersInfo(uint uiAction, uint uiParam, IntPtr pvParam, uint fWinIni);
+
+        [DllImport("user32.dll", SetLastError = true)]
+        public static extern bool SystemParametersInfo(uint uiAction, uint uiParam, ref bool pvParam, uint fWinIni);
     }
 
     internal sealed class AppState
@@ -1836,6 +1853,9 @@ namespace AIKeepAlivePower
         private StatusDialog _statusDialog;
         private PairingDialog _pairingDialog;
         private bool _currentIsAi;
+        private bool _displayWakeLockHeld;
+        private bool _screenSaverSuppressed;
+        private bool _originalScreenSaverActive;
         private volatile bool _exiting;
         private string _lastBgError;
 
@@ -1980,6 +2000,54 @@ namespace AIKeepAlivePower
             });
         }
 
+        private void ApplyDisplayWakeAndScreenSaverGuard(bool holdActive)
+        {
+            if (holdActive)
+            {
+                // Assert both system & display execution state to keep screen awake and block screensavers
+                NativeMethods.SetThreadExecutionState(
+                    NativeMethods.ES_CONTINUOUS |
+                    NativeMethods.ES_SYSTEM_REQUIRED |
+                    NativeMethods.ES_DISPLAY_REQUIRED);
+                _displayWakeLockHeld = true;
+
+                if (!_screenSaverSuppressed)
+                {
+                    bool active = false;
+                    if (NativeMethods.SystemParametersInfo(NativeMethods.SPI_GETSCREENSAVEACTIVE, 0, ref active, 0))
+                    {
+                        _originalScreenSaverActive = active;
+                        if (active)
+                        {
+                            NativeMethods.SystemParametersInfo(
+                                NativeMethods.SPI_SETSCREENSAVEACTIVE,
+                                0,
+                                IntPtr.Zero,
+                                NativeMethods.SPIF_SENDCHANGE);
+                            _screenSaverSuppressed = true;
+                        }
+                    }
+                }
+            }
+            else
+            {
+                if (_displayWakeLockHeld)
+                {
+                    NativeMethods.SetThreadExecutionState(NativeMethods.ES_CONTINUOUS);
+                    _displayWakeLockHeld = false;
+                }
+                if (_screenSaverSuppressed)
+                {
+                    NativeMethods.SystemParametersInfo(
+                        NativeMethods.SPI_SETSCREENSAVEACTIVE,
+                        _originalScreenSaverActive ? 1u : 0u,
+                        IntPtr.Zero,
+                        NativeMethods.SPIF_SENDCHANGE);
+                    _screenSaverSuppressed = false;
+                }
+            }
+        }
+
         private void RefreshState()
         {
             if (_exiting) return;
@@ -1998,6 +2066,9 @@ namespace AIKeepAlivePower
                 string powerTag = onAc ? ("已插电 " + pct + "%") : ("电池 " + pct + "%");
                 string remoteTag = _remoteServer.IsRunning ? " · 远程开" : "";
                 string activeName = active != null ? active.Name : "未知";
+
+                // Hold display wake lock + temporarily suppress Windows screensaver while AI mode is active on AC
+                ApplyDisplayWakeAndScreenSaverGuard(isAi && onAc);
 
                 if (isAi)
                 {
@@ -2241,6 +2312,7 @@ namespace AIKeepAlivePower
         private void ExitApp()
         {
             _exiting = true;
+            ApplyDisplayWakeAndScreenSaverGuard(false);
             _syncTimer.Stop();
             _syncTimer.Dispose();
             SystemEvents.PowerModeChanged -= OnSystemPowerModeChanged;
