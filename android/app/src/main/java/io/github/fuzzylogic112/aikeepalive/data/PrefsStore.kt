@@ -16,10 +16,6 @@ data class PcNode(
 class PrefsStore(context: Context) {
     private val prefs = context.getSharedPreferences("ai_keepalive_prefs", Context.MODE_PRIVATE)
 
-    var onlyWhenCharging: Boolean
-        get() = prefs.getBoolean("only_when_charging", true)
-        set(value) = prefs.edit().putBoolean("only_when_charging", value).apply()
-
     var keepWifiLock: Boolean
         get() = prefs.getBoolean("keep_wifi_lock", true)
         set(value) = prefs.edit().putBoolean("keep_wifi_lock", value).apply()

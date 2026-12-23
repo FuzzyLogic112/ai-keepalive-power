@@ -37,7 +37,7 @@
             android:foregroundServiceType="specialUse">
             <property
                 android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
-                android:value="Keep device CPU and Wi-Fi active while charging for long-running AI agent workloads" />
+                android:value="Keep device CPU and Wi-Fi active for long-running AI agent workloads" />
         </service>
 
         <service

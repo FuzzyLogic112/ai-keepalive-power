@@ -10,7 +10,7 @@ $StatePath = Join-Path $PSScriptRoot 'state.json'
 $StateBackupPath = Join-Path $PSScriptRoot 'state.json.bak'
 $StateMutexName = 'Local\AIKeepAlivePower_StateLock_v1'
 $AiSchemeName = 'AI 远程常驻'
-$AiSchemeDesc = '专为 AI 远程连接优化：插电永不睡眠/不息屏/合盖不休眠/Wi-Fi最高性能/空闲CPU低频降热；拔电自动恢复睡眠保护'
+$AiSchemeDesc = '专为 AI 远程连接优化：无论插电或电池均保持不睡眠/不息屏/合盖不休眠/Wi-Fi最高性能/空闲CPU低频降热'
 
 $GUID_SCHEME_BALANCED = '381b4222-f694-41f0-9685-ff5bb260df2e'
 $GUID_SUB_SLEEP       = '238c9fa8-0aad-41ed-83f4-97be242c8f20'
@@ -258,17 +258,16 @@ function Ensure-AiScheme {
             throw "重命名电源方案失败: $aiGuid"
         }
 
-        # 插电（AC）：长期常驻 + 防 S0 息屏冻结 + 合盖不休眠 + 不断网 + 空闲降频控温
-        # 电池（DC）：拔电自动恢复睡眠与合盖睡眠，防塞包里过热或耗干电池
-        Set-PowerValue $aiGuid $GUID_SUB_SLEEP     $GUID_STANDBYIDLE     0   300
+        # 插电（AC）与电池（DC）均保持常驻不休眠、防 S0 息屏冻结、合盖不休眠、不断网、空闲 CPU 降频控温
+        Set-PowerValue $aiGuid $GUID_SUB_SLEEP     $GUID_STANDBYIDLE     0   0
         Set-PowerValue $aiGuid $GUID_SUB_SLEEP     $GUID_HIBERNATEIDLE   0   0
-        Set-PowerValue $aiGuid $GUID_SUB_SLEEP     $GUID_UNATTENDSLEEP   0   120
-        Set-PowerValue $aiGuid $GUID_SUB_VIDEO     $GUID_VIDEOIDLE       0   240
-        Set-PowerValue $aiGuid $GUID_SUB_VIDEO     $GUID_VIDEOCONLOCK    0   30
-        Set-PowerValue $aiGuid $GUID_SUB_BUTTONS   $GUID_LIDACTION       0   1
-        Set-PowerValue $aiGuid $GUID_SUB_WLAN      $GUID_WLAN_SAVING     0   2
-        Set-PowerValue $aiGuid $GUID_SUB_DISK      $GUID_DISKIDLE        0   60
-        Set-PowerValue $aiGuid $GUID_SUB_USB       $GUID_USB_SUSPEND     0   1
+        Set-PowerValue $aiGuid $GUID_SUB_SLEEP     $GUID_UNATTENDSLEEP   0   0
+        Set-PowerValue $aiGuid $GUID_SUB_VIDEO     $GUID_VIDEOIDLE       0   0
+        Set-PowerValue $aiGuid $GUID_SUB_VIDEO     $GUID_VIDEOCONLOCK    0   0
+        Set-PowerValue $aiGuid $GUID_SUB_BUTTONS   $GUID_LIDACTION       0   0
+        Set-PowerValue $aiGuid $GUID_SUB_WLAN      $GUID_WLAN_SAVING     0   0
+        Set-PowerValue $aiGuid $GUID_SUB_DISK      $GUID_DISKIDLE        0   0
+        Set-PowerValue $aiGuid $GUID_SUB_USB       $GUID_USB_SUSPEND     0   0
         Set-PowerValue $aiGuid $GUID_SUB_PROCESSOR $GUID_PROCTHROTTLEMIN 5   5
         Set-PowerValue $aiGuid $GUID_SUB_PROCESSOR $GUID_PROCTHROTTLEMAX 100 100
     } catch {
@@ -357,7 +356,7 @@ function Show-Status {
         if ($pwr.OnAc) {
             Write-Host ("当前供电状态 : 已插电 (AC) | 电量 {0}%" -f $pwr.Percent) -ForegroundColor Green
         } else {
-            Write-Host ("当前供电状态 : 使用电池 (DC) | 电量 {0}% —— 注意：S0 笔记本用电池会自动休眠，挂机请插电源！" -f $pwr.Percent) -ForegroundColor Red
+            Write-Host ("当前供电状态 : 使用电池 (DC) | 电量 {0}%" -f $pwr.Percent) -ForegroundColor Yellow
         }
     } else {
         Write-Host '当前供电状态 : 台式机/交流供电 (AC)' -ForegroundColor Green

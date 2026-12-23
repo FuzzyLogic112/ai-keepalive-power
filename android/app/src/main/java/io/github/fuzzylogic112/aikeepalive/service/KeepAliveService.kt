@@ -27,8 +27,7 @@ data class LocalKeepAliveSnapshot(
     val cpuLockHeld: Boolean,
     val wifiLockHeld: Boolean,
     val pluggedIn: Boolean,
-    val batteryPercent: Int,
-    val pausedForBattery: Boolean
+    val batteryPercent: Int
 )
 
 class KeepAliveService : Service() {
@@ -97,8 +96,7 @@ class KeepAliveService : Service() {
                 cpuLockHeld = false,
                 wifiLockHeld = false,
                 pluggedIn = power.first,
-                batteryPercent = power.second,
-                pausedForBattery = false
+                batteryPercent = power.second
             )
         )
         KeepAliveTileService.requestTileSync(this)
@@ -109,18 +107,13 @@ class KeepAliveService : Service() {
 
     private fun evaluateLocksAndNotification() {
         val (plugged, pct) = readBatteryInfo(this)
-        val shouldHold = !prefs.onlyWhenCharging || plugged
-        val pausedForBattery = prefs.onlyWhenCharging && !plugged
 
-        if (shouldHold) {
-            acquireCpuLock()
-            if (prefs.keepWifiLock) {
-                acquireWifiLock()
-            } else {
-                releaseWifiLock()
-            }
+        // Always acquire keep-alive locks regardless of charging state
+        acquireCpuLock()
+        if (prefs.keepWifiLock) {
+            acquireWifiLock()
         } else {
-            releaseLocks()
+            releaseWifiLock()
         }
 
         val cpuHeld = cpuWakeLock?.isHeld == true
@@ -131,8 +124,7 @@ class KeepAliveService : Service() {
             cpuLockHeld = cpuHeld,
             wifiLockHeld = wifiHeld,
             pluggedIn = plugged,
-            batteryPercent = pct,
-            pausedForBattery = pausedForBattery
+            batteryPercent = pct
         )
         val changed = (snapshot != currentSnapshot)
         if (!changed && foregroundStarted) {
@@ -199,7 +191,7 @@ class KeepAliveService : Service() {
             "AI 节点常驻保活服务",
             NotificationManager.IMPORTANCE_LOW
         ).apply {
-            description = "保持本机安卓在插电时不被 Doze 深度休眠或断开 Wi-Fi"
+            description = "保持本机安卓在任何供电状态下不被 Doze 深度休眠或断开 Wi-Fi"
             setShowBadge(false)
         }
         nm.createNotificationChannel(channel)
@@ -218,14 +210,8 @@ class KeepAliveService : Service() {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
 
-        val title = when {
-            s.pausedForBattery -> "AI 常驻已暂停（未插电保护 · ${s.batteryPercent}%）"
-            else -> "AI 节点保活运行中（${if (s.pluggedIn) "已插电" else "电池"} ${s.batteryPercent}%）"
-        }
-        val content = when {
-            s.pausedForBattery -> "已释放唤醒锁保护电池，插上充电器后自动恢复保活"
-            else -> "CPU 锁：${if (s.cpuLockHeld) "生效" else "关闭"} · Wi-Fi 锁：${if (s.wifiLockHeld) "生效" else "关闭"}"
-        }
+        val title = "AI 节点保活运行中（${if (s.pluggedIn) "已插电" else "电池"} ${s.batteryPercent}%）"
+        val content = "CPU 锁：${if (s.cpuLockHeld) "生效" else "关闭"} · Wi-Fi 锁：${if (s.wifiLockHeld) "生效" else "关闭"}"
 
         return NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_bolt_24)

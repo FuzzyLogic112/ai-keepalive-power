@@ -2,7 +2,7 @@
 
 ![AI 远程常驻多端套件封面](docs/cover.png)
 
-> 专为远程 AI / Agent 长期运行设计的 **Windows + Android 双端原生工具**：底层 0 占用保活、专治笔记本 S0 现代待机息屏冻结与合盖休眠、安卓端二合一（本机插电防休眠 + 经 **Tailscale / 局域网** 远程控制 Windows 电脑），**完全不需要自购服务器**。
+> 专为远程 AI / Agent 长期运行设计的 **Windows + Android 双端原生工具**：底层 0 占用保活、专治笔记本 S0 现代待机息屏冻结与合盖休眠、安卓端二合一（本机全天候防休眠 + 经 **Tailscale / 局域网** 远程控制 Windows 电脑），**插电或电池下均可随时激活，无需自购服务器**。
 
 ---
 
@@ -10,14 +10,14 @@
 
 ### 1. Windows 端（C# + PowerShell + Batchfile）
 - **底层真正 0 占用**：基于 Windows 原生 `powercfg` 创建独立「AI 远程常驻」电源方案，不改动原有「平衡 / 高性能」方案；退出托盘或重启电脑后策略依然自动生效（0 MB 内存 / 0% CPU）。
-- **专治 S0 现代待机（Modern Standby）坑**：插电模式下禁用空闲睡眠、空闲息屏、`Win+L` 锁屏 30 秒灭屏、无人参与 2 分钟回睡，Wi-Fi 节能设为最高性能，空闲 CPU 最小状态降至 `5%` 降温降噪，且支持**插电合盖不休眠 / 拔电合盖自动睡眠保护**。
+- **专治 S0 现代待机（Modern Standby）与屏保坑**：无论插电（AC）或电池（DC）均可激活常驻——禁用空闲睡眠、空闲息屏、`Win+L` 锁屏 30 秒灭屏、无人参与 2 分钟回睡，Wi-Fi 节能设为最高性能，空闲 CPU 最小状态降至 `5%` 降温降噪，合盖不休眠，并附带 `ES_DISPLAY_REQUIRED` 屏幕常亮锁与系统屏保自动抑制。
 - **轻量单文件托盘（免外部依赖）**：纯 C# WinForms 源码（`src/AIKeepAliveTray.cs`），调用 Windows 自带 `.NET Framework 4.x csc.exe` 一键编译成约 85 KB 可执行文件，空闲工作集仅几 MB 内存、~0% CPU。
 - **免管理员远程控制 API（默认关闭，按需开启）**：内置基于 `TcpListener` 的极简 HTTP 接口（默认端口 `18765`，无需管理员 `urlacl`），自动识别 Tailscale (`100.64.0.0/10`) 与真实物理局域网 IP（自动过滤 VMware/WSL/Hyper-V 虚拟网卡），32 位随机 Bearer Token 鉴权，**仅开放查状态 / 开启常驻 / 恢复日常 3 个白名单动作**，并附带浏览器兜底控制页（`GET /`）。
 
 ### 2. Android 端（原生 Kotlin · 二合一 App）
 - **Tab 1 · 本机安卓保活（把手机/备用机当 24×7 AI 节点）**：
   - 前台常驻服务（符合 Android 14 `specialUse` 规范）持有 `PARTIAL_WAKE_LOCK` + `WIFI_MODE_FULL_LOW_LATENCY`；
-  - **插电自动保活 / 拔电自动释放保护电池**，实时监听充电状态；
+  - **任何供电状态均可随时激活（充电或电池下均立即生效，不限充电）**；
   - 支持通知栏一键停止、系统下拉控制中心 **Quick Settings Tile 快捷磁贴**、电池优化白名单一键跳转自检。
 - **Tab 2 · 远程 Windows 电脑控制台（支持管理多台电脑）**：
   - 支持「从剪贴板一键解析配对码」（粘贴电脑托盘复制的 `aikeepalive://pair?...` 一键绑定）；
@@ -32,16 +32,15 @@
 
 1. 双击根目录 `build.bat`（直接调用 Windows 内置 `csc.exe`，无需安装 Visual Studio 或 .NET SDK），生成 `AIKeepAliveTray.exe`。
 2. 双击运行 `AIKeepAliveTray.exe`（可发送快捷方式到桌面方便启动）：
-   - **绿灯闪电**：AI 远程常驻已开启（已插电）
-   - **橙灯闪电**：未插电提醒（电池保护会生效）
+   - **绿灯闪电**：AI 远程常驻已开启（插电与电池均可随时激活）
    - **灰灯圆点**：日常电源模式
 3. 如需纯零占用命令行切换（不跑托盘进程），直接双击 `1-开启AI远程常驻.bat`、`2-恢复日常电源模式.bat`、`3-查看当前电源与合盖检测.bat`。
 
 ### 二、Android 端获取 APK 与配对（Tailscale / 局域网）
 
 1. **获取 APK（无需在本地装 Android SDK）**：
-   - **推荐（手机直接点开下载安装）**：前往本仓库 [Releases · v2.0.0](https://github.com/FuzzyLogic112/ai-keepalive-power/releases/tag/v2.0.0) 直接下载 `AIKeepAlive-Android-v2.0.0-debug.apk`；
-   - 也可在 **Actions → Build Android APK** 下载最新一次自动构建产出物，或在已安装 Android SDK 的环境下进入 `android/` 运行 `gradle assembleDebug`。
+   - **推荐（手机直接点开下载安装）**：前往本仓库 [Releases](https://github.com/FuzzyLogic112/ai-keepalive-power/releases/latest) 直接下载最新版 APK 与 Windows EXE；
+   - 也可在 **Actions → Build Android APK & Windows Tray** 下载最新一次自动构建产出物，或在已安装 Android SDK 的环境下进入 `android/` 运行 `gradle assembleDebug`。
 2. **手机配对 Windows 电脑**：
    - 在 Windows 右下角托盘右键勾选 **「开启手机远程控制（Tailscale / 局域网）」**；
    - 点击 **「手机配对信息与远程地址...」** → 点击 **「复制安卓配对码」** 发送到手机；

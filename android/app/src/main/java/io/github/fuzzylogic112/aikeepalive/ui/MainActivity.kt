@@ -52,7 +52,6 @@ class MainActivity : AppCompatActivity() {
     private lateinit var tvLocalPowerInfo: TextView
     private lateinit var tvLocalLockInfo: TextView
     private lateinit var btnToggleLocal: MaterialButton
-    private lateinit var swOnlyCharging: MaterialSwitch
     private lateinit var swWifiLock: MaterialSwitch
     private lateinit var swBootAuto: MaterialSwitch
     private lateinit var tvBatteryWhitelistStatus: TextView
@@ -147,7 +146,6 @@ class MainActivity : AppCompatActivity() {
         tvLocalPowerInfo = findViewById(R.id.tvLocalPowerInfo)
         tvLocalLockInfo = findViewById(R.id.tvLocalLockInfo)
         btnToggleLocal = findViewById(R.id.btnToggleLocal)
-        swOnlyCharging = findViewById(R.id.swOnlyCharging)
         swWifiLock = findViewById(R.id.swWifiLock)
         swBootAuto = findViewById(R.id.swBootAuto)
         tvBatteryWhitelistStatus = findViewById(R.id.tvBatteryWhitelistStatus)
@@ -191,14 +189,9 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun setupLocalTab() {
-        swOnlyCharging.isChecked = prefs.onlyWhenCharging
         swWifiLock.isChecked = prefs.keepWifiLock
         swBootAuto.isChecked = prefs.autoStartOnBoot
 
-        swOnlyCharging.setOnCheckedChangeListener { _, isChecked ->
-            prefs.onlyWhenCharging = isChecked
-            KeepAliveService.refresh(this)
-        }
         swWifiLock.setOnCheckedChangeListener { _, isChecked ->
             prefs.keepWifiLock = isChecked
             KeepAliveService.refresh(this)
@@ -237,8 +230,7 @@ class MainActivity : AppCompatActivity() {
                     cpuLockHeld = false,
                     wifiLockHeld = false,
                     pluggedIn = plugged,
-                    batteryPercent = pct,
-                    pausedForBattery = false
+                    batteryPercent = pct
                 )
             )
         }
@@ -247,33 +239,22 @@ class MainActivity : AppCompatActivity() {
     private fun renderLocalSnapshot(s: LocalKeepAliveSnapshot) {
         val emerald = ContextCompat.getColor(this, R.color.emerald)
         val emeraldBright = ContextCompat.getColor(this, R.color.emerald_bright)
-        val amber = ContextCompat.getColor(this, R.color.amber)
         val muted = ContextCompat.getColor(this, R.color.text_secondary)
         val slateBtn = ContextCompat.getColor(this, R.color.slate_btn)
         val textPrimary = ContextCompat.getColor(this, R.color.text_primary)
 
-        when {
-            !s.serviceRunning -> {
-                tvLocalBadge.text = "○ 本机保活未开启"
-                tvLocalBadge.setTextColor(muted)
-                btnToggleLocal.text = "开启本机 AI 节点保活"
-                btnToggleLocal.backgroundTintList = ColorStateList.valueOf(emerald)
-                btnToggleLocal.setTextColor(0xFF0A0F16.toInt())
-            }
-            s.pausedForBattery -> {
-                tvLocalBadge.text = "▲ 已拔电暂停保活（插电自动恢复）"
-                tvLocalBadge.setTextColor(amber)
-                btnToggleLocal.text = "停止保活服务"
-                btnToggleLocal.backgroundTintList = ColorStateList.valueOf(slateBtn)
-                btnToggleLocal.setTextColor(textPrimary)
-            }
-            else -> {
-                tvLocalBadge.text = "● 本机 AI 节点保活运行中"
-                tvLocalBadge.setTextColor(emeraldBright)
-                btnToggleLocal.text = "停止保活服务"
-                btnToggleLocal.backgroundTintList = ColorStateList.valueOf(slateBtn)
-                btnToggleLocal.setTextColor(textPrimary)
-            }
+        if (!s.serviceRunning) {
+            tvLocalBadge.text = "○ 本机保活未开启"
+            tvLocalBadge.setTextColor(muted)
+            btnToggleLocal.text = "开启本机 AI 节点保活"
+            btnToggleLocal.backgroundTintList = ColorStateList.valueOf(emerald)
+            btnToggleLocal.setTextColor(0xFF0A0F16.toInt())
+        } else {
+            tvLocalBadge.text = "● 本机 AI 节点保活运行中"
+            tvLocalBadge.setTextColor(emeraldBright)
+            btnToggleLocal.text = "停止保活服务"
+            btnToggleLocal.backgroundTintList = ColorStateList.valueOf(slateBtn)
+            btnToggleLocal.setTextColor(textPrimary)
         }
 
         val powerText = if (s.pluggedIn) {
@@ -496,10 +477,10 @@ class MainActivity : AppCompatActivity() {
                         tvPcPowerInfo.text = if (st.onAc) {
                             "电脑供电：已插电 AC（电量 ${st.batteryPercent}%）"
                         } else {
-                            "电脑供电：使用电池 DC（电量 ${st.batteryPercent}% — 提醒：挂机请插电）"
+                            "电脑供电：使用电池 DC（电量 ${st.batteryPercent}%）"
                         }
                         tvPcPowerInfo.setTextColor(
-                            ContextCompat.getColor(this, if (st.onAc) R.color.text_primary else R.color.amber)
+                            ContextCompat.getColor(this, R.color.text_primary)
                         )
 
                         val tsInfo = if (st.tailscaleIp.isNotBlank()) st.tailscaleIp else "未检测到"

@@ -39,7 +39,7 @@
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
             android:layout_marginTop="2dp"
-            android:text="本机安卓插电防休眠 · Tailscale 远程管控 Windows 电脑"
+            android:text="本机安卓全天候防休眠 · Tailscale 远程管控 Windows 电脑"
             android:textColor="@color/text_secondary"
             android:textSize="13sp" />
     </LinearLayout>
@@ -121,26 +121,16 @@
                 <TextView
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
-                    android:text="保活策略与护电池保护"
+                    android:text="保活策略（充电与电池均支持激活）"
                     android:textColor="@color/text_primary"
                     android:textSize="15sp"
                     android:textStyle="bold" />
 
                 <com.google.android.material.materialswitch.MaterialSwitch
-                    android:id="@+id/swOnlyCharging"
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:layout_marginTop="10dp"
-                    android:checked="true"
-                    android:text="仅插电时持有唤醒锁（拔电自动释放，推荐）"
-                    android:textColor="@color/text_primary"
-                    android:textSize="14sp" />
-
-                <com.google.android.material.materialswitch.MaterialSwitch
                     android:id="@+id/swWifiLock"
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
-                    android:layout_marginTop="6dp"
+                    android:layout_marginTop="10dp"
                     android:checked="true"
                     android:text="同时持有 Wi-Fi 低延迟/高性能锁（防息屏断网）"
                     android:textColor="@color/text_primary"

@@ -296,7 +296,7 @@ namespace AIKeepAlivePower
             "powercfg.exe");
 
         public const string AiSchemeName = "AI 远程常驻";
-        public const string AiSchemeDesc = "专为 AI 远程连接优化：插电永不睡眠/不息屏/合盖不休眠/Wi-Fi最高性能/空闲CPU低频降热；拔电自动恢复睡眠保护";
+        public const string AiSchemeDesc = "专为 AI 远程连接优化：无论插电或电池均保持不睡眠/不息屏/合盖不休眠/Wi-Fi最高性能/空闲CPU低频降热";
 
         public const string GuidSchemeBalanced = "381b4222-f694-41f0-9685-ff5bb260df2e";
         public const string GuidSubSleep       = "238c9fa8-0aad-41ed-83f4-97be242c8f20";
@@ -636,15 +636,15 @@ namespace AIKeepAlivePower
                         throw new InvalidOperationException("重命名电源方案失败: " + renameOut.Trim());
                     }
 
-                    SetPowerValue(aiGuid, GuidSubSleep,     GuidStandbyIdle,   0,   300);
+                    SetPowerValue(aiGuid, GuidSubSleep,     GuidStandbyIdle,   0,   0);
                     SetPowerValue(aiGuid, GuidSubSleep,     GuidHibernateIdle, 0,   0);
-                    SetPowerValue(aiGuid, GuidSubSleep,     GuidUnattendSleep, 0,   120);
-                    SetPowerValue(aiGuid, GuidSubVideo,     GuidVideoIdle,     0,   240);
-                    SetPowerValue(aiGuid, GuidSubVideo,     GuidVideoConLock,  0,   30);
-                    SetPowerValue(aiGuid, GuidSubButtons,   GuidLidAction,     0,   1);
-                    SetPowerValue(aiGuid, GuidSubWlan,      GuidWlanSaving,    0,   2);
-                    SetPowerValue(aiGuid, GuidSubDisk,      GuidDiskIdle,      0,   60);
-                    SetPowerValue(aiGuid, GuidSubUsb,       GuidUsbSuspend,    0,   1);
+                    SetPowerValue(aiGuid, GuidSubSleep,     GuidUnattendSleep, 0,   0);
+                    SetPowerValue(aiGuid, GuidSubVideo,     GuidVideoIdle,     0,   0);
+                    SetPowerValue(aiGuid, GuidSubVideo,     GuidVideoConLock,  0,   0);
+                    SetPowerValue(aiGuid, GuidSubButtons,   GuidLidAction,     0,   0);
+                    SetPowerValue(aiGuid, GuidSubWlan,      GuidWlanSaving,    0,   0);
+                    SetPowerValue(aiGuid, GuidSubDisk,      GuidDiskIdle,      0,   0);
+                    SetPowerValue(aiGuid, GuidSubUsb,       GuidUsbSuspend,    0,   0);
                     SetPowerValue(aiGuid, GuidSubProcessor, GuidProcMin,       5,   5);
                     SetPowerValue(aiGuid, GuidSubProcessor, GuidProcMax,       100, 100);
 
@@ -956,7 +956,7 @@ namespace AIKeepAlivePower
                 Environment.NewLine);
             sb.AppendFormat("方案 GUID   ：{0}{1}", active.Guid, Environment.NewLine);
             sb.AppendFormat("当前供电状态：{0}（电量 {1}%）{2}",
-                onAc ? "已插电 (AC)" : "使用电池 (DC) — 提示：挂机请插电源",
+                onAc ? "已插电 (AC)" : "使用电池 (DC)",
                 pct,
                 Environment.NewLine);
             string scopeDesc = state.RemoteTailscaleOnly ? "仅 Tailscale + 本机" : "Tailscale + 局域网 + 本机";
@@ -1268,7 +1268,7 @@ namespace AIKeepAlivePower
                         if (method == "GET" && path == "/api/ping")
                         {
                             WriteResponse(stream, "200 OK", "application/json; charset=utf-8",
-                                "{\"ok\":true,\"service\":\"ai-keepalive-power\",\"version\":\"2.2\"}");
+                                "{\"ok\":true,\"service\":\"ai-keepalive-power\",\"version\":\"2.3\"}");
                             return;
                         }
 
@@ -1880,7 +1880,7 @@ namespace AIKeepAlivePower
                 Font = new Font("Microsoft YaHei UI", 9f, FontStyle.Bold)
             };
 
-            _enableItem = new ToolStripMenuItem("开启 AI 远程常驻（插电合盖不休眠）", null, delegate { OnEnableClicked(); });
+            _enableItem = new ToolStripMenuItem("开启 AI 远程常驻（插电/电池全天候不休眠）", null, delegate { OnEnableClicked(); });
             _restoreItem = new ToolStripMenuItem("恢复日常电源模式", null, delegate { OnRestoreClicked(); });
             _remoteItem = new ToolStripMenuItem("开启手机远程控制（端口 18765）", null, delegate { OnToggleRemote(); });
             _tailscaleOnlyItem = new ToolStripMenuItem("仅允许 Tailscale 与本机访问（更安全）", null, delegate { OnToggleTailscaleOnly(); });
@@ -2067,18 +2067,14 @@ namespace AIKeepAlivePower
                 string remoteTag = _remoteServer.IsRunning ? " · 远程开" : "";
                 string activeName = active != null ? active.Name : "未知";
 
-                // Hold display wake lock + temporarily suppress Windows screensaver while AI mode is active on AC
-                ApplyDisplayWakeAndScreenSaverGuard(isAi && onAc);
+                // Hold display wake lock + temporarily suppress Windows screensaver whenever AI mode is active (AC or DC)
+                ApplyDisplayWakeAndScreenSaverGuard(isAi);
 
                 if (isAi)
                 {
-                    _trayIcon.Icon = onAc ? _iconAiAc : _iconAiDc;
-                    _headerItem.Text = onAc
-                        ? ("● AI 远程常驻（已开启 · " + powerTag + remoteTag + "）")
-                        : ("▲ AI 远程常驻（未插电警告 · " + powerTag + remoteTag + "）");
-                    string tip = onAc
-                        ? ("AI 远程常驻：运行中（" + powerTag + remoteTag + "）")
-                        : ("AI 远程常驻：未插电，电池下会自动睡眠");
+                    _trayIcon.Icon = _iconAiAc;
+                    _headerItem.Text = "● AI 远程常驻（已开启 · " + powerTag + remoteTag + "）";
+                    string tip = "AI 远程常驻：运行中（" + powerTag + remoteTag + "）";
                     _trayIcon.Text = tip.Length > 63 ? tip.Substring(0, 63) : tip;
                 }
                 else
@@ -2120,7 +2116,7 @@ namespace AIKeepAlivePower
                 _trayIcon.ShowBalloonTip(
                     2500,
                     "AI 远程常驻已开启",
-                    "插电下永不睡眠/不息屏/合盖不休眠/Wi-Fi 最高性能（底层方案 0 占用）。",
+                    "插电与电池下均保持不睡眠/不息屏/合盖不休眠/Wi-Fi 最高性能。",
                     ToolTipIcon.Info);
             }
             catch (Exception ex)
