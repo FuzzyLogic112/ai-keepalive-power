@@ -40,8 +40,8 @@
 ### 二、Android 端获取 APK 与配对（Tailscale / 局域网）
 
 1. **获取 APK（无需在本地装 Android SDK）**：
-   - 打开本仓库的 **Actions → Build Android APK**，下载最新成功构建产出物 `AIKeepAlive-Android-APK`（内含 `AIKeepAlive-Android-v2.0.0-debug.apk`）安装到安卓手机；
-   - 或在已安装 Android SDK 的环境下进入 `android/` 运行 `gradle assembleDebug`。
+   - **推荐（手机直接点开下载安装）**：前往本仓库 [Releases · v2.0.0](https://github.com/FuzzyLogic112/ai-keepalive-power/releases/tag/v2.0.0) 直接下载 `AIKeepAlive-Android-v2.0.0-debug.apk`；
+   - 也可在 **Actions → Build Android APK** 下载最新一次自动构建产出物，或在已安装 Android SDK 的环境下进入 `android/` 运行 `gradle assembleDebug`。
 2. **手机配对 Windows 电脑**：
    - 在 Windows 右下角托盘右键勾选 **「开启手机远程控制（Tailscale / 局域网）」**；
    - 点击 **「手机配对信息与远程地址...」** → 点击 **「复制安卓配对码」** 发送到手机；
