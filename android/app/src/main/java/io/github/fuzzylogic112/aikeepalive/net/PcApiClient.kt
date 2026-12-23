@@ -44,8 +44,13 @@ object PcApiClient {
      * Tailscale CGNAT (100.64.0.0/10), Tailscale MagicDNS (*.ts.net), or RFC1918 LAN IPs.
      */
     internal fun isCleartextHostAllowed(host: String): Boolean {
-        val h = host.trim().lowercase()
-        if (h == "localhost" || h == "127.0.0.1" || h.endsWith(".ts.net")) return true
+        val h = host.trim().lowercase().trim('[', ']')
+        if (h == "localhost" || h == "127.0.0.1" || h == "::1") return true
+        if (h.endsWith(".ts.net") && h.length > 7 &&
+            Regex("^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)*\\.ts\\.net$").matches(h)
+        ) {
+            return true
+        }
         val parts = h.split(".")
         if (parts.size != 4) return false
         val octets = parts.map { it.toIntOrNull() ?: return false }
@@ -56,6 +61,21 @@ object PcApiClient {
         if (a == 172 && b in 16..31) return true  // RFC1918 172.16.0.0/12
         if (a == 192 && b == 168) return true     // RFC1918 192.168.0.0/16
         return false
+    }
+
+    private const val MAX_RESPONSE_BYTES = 65536
+
+    private fun readBoundedUtf8(stream: java.io.InputStream): String {
+        val buf = ByteArray(4096)
+        val out = java.io.ByteArrayOutputStream()
+        var total = 0
+        while (total < MAX_RESPONSE_BYTES) {
+            val n = stream.read(buf, 0, minOf(buf.size, MAX_RESPONSE_BYTES - total))
+            if (n <= 0) break
+            out.write(buf, 0, n)
+            total += n
+        }
+        return String(out.toByteArray(), Charsets.UTF_8)
     }
 
     private fun call(node: PcNode, method: String, path: String): ApiResult {
@@ -90,7 +110,7 @@ object PcApiClient {
             val code = conn.responseCode
             val stream = if (code in 200..299) conn.inputStream else conn.errorStream
             val body = if (stream != null) {
-                BufferedReader(InputStreamReader(stream, Charsets.UTF_8)).use { it.readText() }
+                stream.use { readBoundedUtf8(it) }
             } else {
                 ""
             }

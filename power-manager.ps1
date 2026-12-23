@@ -145,6 +145,29 @@ function Get-ActiveScheme {
     return ($schemes | Where-Object { $_.Active } | Select-Object -First 1)
 }
 
+function Get-AllPowerSettings([string]$SchemeGuid) {
+    $map = @{}
+    $output = (& $PowerCfgExe /qh $SchemeGuid 2>&1) -join "`n"
+    if ($LASTEXITCODE -ne 0 -or [string]::IsNullOrWhiteSpace($output)) {
+        return $map
+    }
+    $guidMatches = [regex]::Matches($output, '([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})')
+    for ($i = 0; $i -lt $guidMatches.Count; $i++) {
+        $gid = $guidMatches[$i].Groups[1].Value.ToLower()
+        $start = $guidMatches[$i].Index + $guidMatches[$i].Length
+        $end = if ($i + 1 -lt $guidMatches.Count) { $guidMatches[$i + 1].Index } else { $output.Length }
+        if ($end -le $start) { continue }
+        $slice = $output.Substring($start, $end - $start)
+        $hexes = [regex]::Matches($slice, '0x([0-9a-fA-F]{8})')
+        if ($hexes.Count -ge 2) {
+            $acVal = [Convert]::ToInt32($hexes[$hexes.Count - 2].Groups[1].Value, 16)
+            $dcVal = [Convert]::ToInt32($hexes[$hexes.Count - 1].Groups[1].Value, 16)
+            $map[$gid] = [PSCustomObject]@{ AC = $acVal; DC = $dcVal }
+        }
+    }
+    return $map
+}
+
 function Get-PowerSettingPair([string]$SchemeGuid, [string]$SubGroup, [string]$Setting) {
     $output = (& $PowerCfgExe /qh $SchemeGuid $SubGroup $Setting 2>&1) -join "`n"
     if ($LASTEXITCODE -ne 0) {
@@ -341,15 +364,16 @@ function Show-Status {
     }
 
     $g = $active.Guid
+    $allMap = Get-AllPowerSettings $g
     $rows = @(
-        @{ Label = '空闲自动睡眠';         Pair = (Get-PowerSettingPair $g $GUID_SUB_SLEEP $GUID_STANDBYIDLE);       Fmt = { param($v) Format-Seconds $v } }
-        @{ Label = '空闲关闭屏幕';         Pair = (Get-PowerSettingPair $g $GUID_SUB_VIDEO $GUID_VIDEOIDLE);         Fmt = { param($v) Format-Seconds $v } }
-        @{ Label = '锁屏后关闭屏幕';       Pair = (Get-PowerSettingPair $g $GUID_SUB_VIDEO $GUID_VIDEOCONLOCK);      Fmt = { param($v) Format-Seconds $v } }
-        @{ Label = '无人参与睡眠超时';     Pair = (Get-PowerSettingPair $g $GUID_SUB_SLEEP $GUID_UNATTENDSLEEP);     Fmt = { param($v) Format-Seconds $v } }
-        @{ Label = '合上笔记本盖子';       Pair = (Get-PowerSettingPair $g $GUID_SUB_BUTTONS $GUID_LIDACTION);       Fmt = { param($v) Format-Lid $v } }
-        @{ Label = 'Wi-Fi 无线网卡节能';   Pair = (Get-PowerSettingPair $g $GUID_SUB_WLAN $GUID_WLAN_SAVING);        Fmt = { param($v) Format-Wlan $v } }
-        @{ Label = '空闲关闭硬盘';         Pair = (Get-PowerSettingPair $g $GUID_SUB_DISK $GUID_DISKIDLE);           Fmt = { param($v) Format-Seconds $v } }
-        @{ Label = 'USB 选择性暂停';       Pair = (Get-PowerSettingPair $g $GUID_SUB_USB $GUID_USB_SUSPEND);         Fmt = { param($v) Format-OnOff $v } }
+        @{ Label = '空闲自动睡眠';         Pair = $allMap[$GUID_STANDBYIDLE];   Fmt = { param($v) Format-Seconds $v } }
+        @{ Label = '空闲关闭屏幕';         Pair = $allMap[$GUID_VIDEOIDLE];     Fmt = { param($v) Format-Seconds $v } }
+        @{ Label = '锁屏后关闭屏幕';       Pair = $allMap[$GUID_VIDEOCONLOCK];  Fmt = { param($v) Format-Seconds $v } }
+        @{ Label = '无人参与睡眠超时';     Pair = $allMap[$GUID_UNATTENDSLEEP]; Fmt = { param($v) Format-Seconds $v } }
+        @{ Label = '合上笔记本盖子';       Pair = $allMap[$GUID_LIDACTION];     Fmt = { param($v) Format-Lid $v } }
+        @{ Label = 'Wi-Fi 无线网卡节能';   Pair = $allMap[$GUID_WLAN_SAVING];   Fmt = { param($v) Format-Wlan $v } }
+        @{ Label = '空闲关闭硬盘';         Pair = $allMap[$GUID_DISKIDLE];      Fmt = { param($v) Format-Seconds $v } }
+        @{ Label = 'USB 选择性暂停';       Pair = $allMap[$GUID_USB_SUSPEND];   Fmt = { param($v) Format-OnOff $v } }
         @{ Label = 'CPU 最小/最大状态';    Pair = $null; Fmt = $null }
     )
 
@@ -358,8 +382,8 @@ function Show-Status {
     Write-Host ('-' * 62)
     foreach ($r in $rows) {
         if ($r.Label -eq 'CPU 最小/最大状态') {
-            $pMin = Get-PowerSettingPair $g $GUID_SUB_PROCESSOR $GUID_PROCTHROTTLEMIN
-            $pMax = Get-PowerSettingPair $g $GUID_SUB_PROCESSOR $GUID_PROCTHROTTLEMAX
+            $pMin = $allMap[$GUID_PROCTHROTTLEMIN]
+            $pMax = $allMap[$GUID_PROCTHROTTLEMAX]
             if ($pMin -and $pMax) {
                 $acStr = "$($pMin.AC)% ~ $($pMax.AC)%"
                 $dcStr = "$($pMin.DC)% ~ $($pMax.DC)%"
@@ -462,8 +486,10 @@ try {
             if ($LASTEXITCODE -ne 0) {
                 throw "删除电源方案失败: $($ai.Guid)"
             }
-            if (Test-Path -LiteralPath $StatePath) { Remove-Item -LiteralPath $StatePath -Force }
-            if (Test-Path -LiteralPath $StateBackupPath) { Remove-Item -LiteralPath $StateBackupPath -Force }
+            Invoke-WithStateLock {
+                if (Test-Path -LiteralPath $StatePath) { Remove-Item -LiteralPath $StatePath -Force }
+                if (Test-Path -LiteralPath $StateBackupPath) { Remove-Item -LiteralPath $StateBackupPath -Force }
+            } | Out-Null
             Write-Host ("[成功] 已恢复日常方案并删除「{0}」({1})。" -f $ai.Name, $ai.Guid) -ForegroundColor Green
         }
     }

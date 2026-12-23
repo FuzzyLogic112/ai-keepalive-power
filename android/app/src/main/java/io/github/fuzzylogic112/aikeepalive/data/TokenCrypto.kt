@@ -21,6 +21,7 @@ object TokenCrypto {
     private const val IV_LENGTH_BYTES = 12
     private const val GCM_TAG_BITS = 128
 
+    @Synchronized
     private fun getOrCreateKey(): SecretKey {
         val ks = KeyStore.getInstance(KEYSTORE_PROVIDER).apply { load(null) }
         val existing = ks.getEntry(KEY_ALIAS, null) as? KeyStore.SecretKeyEntry

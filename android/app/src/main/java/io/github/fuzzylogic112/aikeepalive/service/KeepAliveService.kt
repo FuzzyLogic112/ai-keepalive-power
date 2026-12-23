@@ -37,6 +37,7 @@ class KeepAliveService : Service() {
     private var cpuWakeLock: PowerManager.WakeLock? = null
     private var wifiLock: WifiManager.WifiLock? = null
     private var powerReceiverRegistered = false
+    private var foregroundStarted = false
 
     private val powerReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
@@ -133,6 +134,10 @@ class KeepAliveService : Service() {
             batteryPercent = pct,
             pausedForBattery = pausedForBattery
         )
+        val changed = (snapshot != currentSnapshot)
+        if (!changed && foregroundStarted) {
+            return
+        }
         updateSnapshot(snapshot)
 
         val notification = buildNotification(snapshot)
@@ -141,6 +146,7 @@ class KeepAliveService : Service() {
         } else {
             startForeground(NOTIF_ID, notification)
         }
+        foregroundStarted = true
         KeepAliveTileService.requestTileSync(this)
     }
 
@@ -279,8 +285,16 @@ class KeepAliveService : Service() {
         }
 
         fun stop(context: Context) {
+            if (!isRunning) return
             val intent = Intent(context, KeepAliveService::class.java).apply { action = ACTION_STOP }
-            context.startService(intent)
+            try {
+                context.startService(intent)
+            } catch (_: Exception) {
+                try {
+                    context.stopService(Intent(context, KeepAliveService::class.java))
+                } catch (_: Exception) {
+                }
+            }
         }
 
         fun refresh(context: Context) {

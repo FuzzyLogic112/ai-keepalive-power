@@ -147,12 +147,16 @@ namespace AIKeepAlivePower
             return false;
         }
 
+        private static readonly Regex MagicDnsHostRegex = new Regex(
+            @"^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)*\.ts\.net$",
+            RegexOptions.Compiled | RegexOptions.IgnoreCase);
+
         public static bool IsAllowedHostHeader(string hostHeader, int expectedPort)
         {
             if (string.IsNullOrEmpty(hostHeader)) return false;
             string hostOnly = hostHeader.Trim();
 
-            // Strip optional :port
+            // Strip optional :port (handles both IPv4:port and [IPv6]:port)
             int colonIdx = hostOnly.LastIndexOf(':');
             if (colonIdx > 0 && hostOnly.IndexOf(']') < colonIdx)
             {
@@ -164,9 +168,13 @@ namespace AIKeepAlivePower
             hostOnly = hostOnly.Trim('[', ']');
 
             if (string.Equals(hostOnly, "localhost", StringComparison.OrdinalIgnoreCase)) return true;
-            if (string.Equals(hostOnly, Environment.MachineName, StringComparison.OrdinalIgnoreCase)) return true;
-            if (hostOnly.EndsWith(".ts.net", StringComparison.OrdinalIgnoreCase) &&
-                hostOnly.StartsWith(Environment.MachineName + ".", StringComparison.OrdinalIgnoreCase))
+            string normMachine = Environment.MachineName.Replace('_', '-');
+            if (string.Equals(hostOnly, Environment.MachineName, StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(hostOnly, normMachine, StringComparison.OrdinalIgnoreCase))
+            {
+                return true;
+            }
+            if (MagicDnsHostRegex.IsMatch(hostOnly))
             {
                 return true;
             }
@@ -691,6 +699,43 @@ namespace AIKeepAlivePower
             }
         }
 
+        public static Dictionary<string, SettingPair> QueryAllSettingPairs(string schemeGuid)
+        {
+            var map = new Dictionary<string, SettingPair>(StringComparer.OrdinalIgnoreCase);
+            if (string.IsNullOrEmpty(schemeGuid)) return map;
+
+            string output;
+            if (RunPowerCfg("/qh " + schemeGuid, out output) != 0 || string.IsNullOrEmpty(output))
+            {
+                return map;
+            }
+
+            var guidMatches = GuidRegex.Matches(output);
+            for (int i = 0; i < guidMatches.Count; i++)
+            {
+                string guid = guidMatches[i].Groups[1].Value.ToLowerInvariant();
+                int start = guidMatches[i].Index + guidMatches[i].Length;
+                int end = (i + 1 < guidMatches.Count) ? guidMatches[i + 1].Index : output.Length;
+                if (end <= start) continue;
+
+                string slice = output.Substring(start, end - start);
+                var hexMatches = HexValRegex.Matches(slice);
+                if (hexMatches.Count >= 2)
+                {
+                    int ac = Convert.ToInt32(hexMatches[hexMatches.Count - 2].Groups[1].Value, 16);
+                    int dc = Convert.ToInt32(hexMatches[hexMatches.Count - 1].Groups[1].Value, 16);
+                    map[guid] = new SettingPair { Ac = ac, Dc = dc };
+                }
+            }
+            return map;
+        }
+
+        private static SettingPair LookupPair(Dictionary<string, SettingPair> map, string settingGuid)
+        {
+            SettingPair pair;
+            return map.TryGetValue(settingGuid, out pair) ? pair : null;
+        }
+
         public static SettingPair QuerySettingPair(string schemeGuid, string subGroup, string setting)
         {
             string output;
@@ -806,14 +851,15 @@ namespace AIKeepAlivePower
             string name = active != null ? active.Name : "未知";
             var ep = NetworkHelper.DetectEndpoints();
 
-            var standby  = !string.IsNullOrEmpty(g) ? QuerySettingPair(g, GuidSubSleep, GuidStandbyIdle) : null;
-            var video    = !string.IsNullOrEmpty(g) ? QuerySettingPair(g, GuidSubVideo, GuidVideoIdle) : null;
-            var conLock  = !string.IsNullOrEmpty(g) ? QuerySettingPair(g, GuidSubVideo, GuidVideoConLock) : null;
-            var unattend = !string.IsNullOrEmpty(g) ? QuerySettingPair(g, GuidSubSleep, GuidUnattendSleep) : null;
-            var lid      = !string.IsNullOrEmpty(g) ? QuerySettingPair(g, GuidSubButtons, GuidLidAction) : null;
-            var wlan     = !string.IsNullOrEmpty(g) ? QuerySettingPair(g, GuidSubWlan, GuidWlanSaving) : null;
-            var pMin     = !string.IsNullOrEmpty(g) ? QuerySettingPair(g, GuidSubProcessor, GuidProcMin) : null;
-            var pMax     = !string.IsNullOrEmpty(g) ? QuerySettingPair(g, GuidSubProcessor, GuidProcMax) : null;
+            var allPairs = QueryAllSettingPairs(g);
+            var standby  = LookupPair(allPairs, GuidStandbyIdle);
+            var video    = LookupPair(allPairs, GuidVideoIdle);
+            var conLock  = LookupPair(allPairs, GuidVideoConLock);
+            var unattend = LookupPair(allPairs, GuidUnattendSleep);
+            var lid      = LookupPair(allPairs, GuidLidAction);
+            var wlan     = LookupPair(allPairs, GuidWlanSaving);
+            var pMin     = LookupPair(allPairs, GuidProcMin);
+            var pMax     = LookupPair(allPairs, GuidProcMax);
             var events   = GetRecentStandbyEvents(5);
 
             var sb = new StringBuilder();
@@ -907,17 +953,18 @@ namespace AIKeepAlivePower
             sb.AppendLine();
 
             string g = active.Guid;
-            AppendSettingRow(sb, "空闲自动睡眠",       QuerySettingPair(g, GuidSubSleep, GuidStandbyIdle),   FormatSeconds);
-            AppendSettingRow(sb, "空闲关闭屏幕",       QuerySettingPair(g, GuidSubVideo, GuidVideoIdle),     FormatSeconds);
-            AppendSettingRow(sb, "锁屏后关闭屏幕",     QuerySettingPair(g, GuidSubVideo, GuidVideoConLock),  FormatSeconds);
-            AppendSettingRow(sb, "无人参与睡眠超时",   QuerySettingPair(g, GuidSubSleep, GuidUnattendSleep), FormatSeconds);
-            AppendSettingRow(sb, "合上笔记本盖子",     QuerySettingPair(g, GuidSubButtons, GuidLidAction),   FormatLid);
-            AppendSettingRow(sb, "Wi-Fi 无线网卡节能", QuerySettingPair(g, GuidSubWlan, GuidWlanSaving),     FormatWlan);
-            AppendSettingRow(sb, "空闲关闭硬盘",       QuerySettingPair(g, GuidSubDisk, GuidDiskIdle),       FormatSeconds);
-            AppendSettingRow(sb, "USB 选择性暂停",     QuerySettingPair(g, GuidSubUsb, GuidUsbSuspend),      FormatOnOff);
+            var allPairs = QueryAllSettingPairs(g);
+            AppendSettingRow(sb, "空闲自动睡眠",       LookupPair(allPairs, GuidStandbyIdle),   FormatSeconds);
+            AppendSettingRow(sb, "空闲关闭屏幕",       LookupPair(allPairs, GuidVideoIdle),     FormatSeconds);
+            AppendSettingRow(sb, "锁屏后关闭屏幕",     LookupPair(allPairs, GuidVideoConLock),  FormatSeconds);
+            AppendSettingRow(sb, "无人参与睡眠超时",   LookupPair(allPairs, GuidUnattendSleep), FormatSeconds);
+            AppendSettingRow(sb, "合上笔记本盖子",     LookupPair(allPairs, GuidLidAction),     FormatLid);
+            AppendSettingRow(sb, "Wi-Fi 无线网卡节能", LookupPair(allPairs, GuidWlanSaving),    FormatWlan);
+            AppendSettingRow(sb, "空闲关闭硬盘",       LookupPair(allPairs, GuidDiskIdle),      FormatSeconds);
+            AppendSettingRow(sb, "USB 选择性暂停",     LookupPair(allPairs, GuidUsbSuspend),    FormatOnOff);
 
-            var pMin = QuerySettingPair(g, GuidSubProcessor, GuidProcMin);
-            var pMax = QuerySettingPair(g, GuidSubProcessor, GuidProcMax);
+            var pMin = LookupPair(allPairs, GuidProcMin);
+            var pMax = LookupPair(allPairs, GuidProcMax);
             if (pMin != null && pMax != null)
             {
                 sb.AppendFormat("CPU 最小/最大状态 ：插电 {0}% ~ {1}%  |  电池 {2}% ~ {3}%{4}",
@@ -946,7 +993,9 @@ namespace AIKeepAlivePower
     {
         private const int MaxConcurrentConnections = 4;
         private const int MaxRequestsPerWindow = 20;
+        private const int MaxAuthFailuresBeforeLockout = 5;
         private static readonly TimeSpan RateWindow = TimeSpan.FromSeconds(10);
+        private static readonly TimeSpan AuthLockoutDuration = TimeSpan.FromSeconds(30);
 
         private TcpListener _listener;
         private Thread _acceptThread;
@@ -958,6 +1007,8 @@ namespace AIKeepAlivePower
         private readonly SemaphoreSlim _connGate = new SemaphoreSlim(MaxConcurrentConnections, MaxConcurrentConnections);
         private readonly object _rateLock = new object();
         private readonly Dictionary<string, Queue<DateTime>> _ipHits = new Dictionary<string, Queue<DateTime>>();
+        private readonly Dictionary<string, int> _authFailCounts = new Dictionary<string, int>();
+        private readonly Dictionary<string, DateTime> _authLockedUntil = new Dictionary<string, DateTime>();
 
         public bool IsRunning { get { return _running; } }
         public int Port { get { return _port; } }
@@ -1039,6 +1090,48 @@ namespace AIKeepAlivePower
                 if (q.Count >= MaxRequestsPerWindow) return true;
                 q.Enqueue(now);
                 return false;
+            }
+        }
+
+        private bool IsAuthLockedOut(string ipKey)
+        {
+            lock (_rateLock)
+            {
+                DateTime until;
+                if (_authLockedUntil.TryGetValue(ipKey, out until))
+                {
+                    if (DateTime.UtcNow < until) return true;
+                    _authLockedUntil.Remove(ipKey);
+                    _authFailCounts.Remove(ipKey);
+                }
+                return false;
+            }
+        }
+
+        private bool RecordAuthFailure(string ipKey)
+        {
+            lock (_rateLock)
+            {
+                if (_authFailCounts.Count > 64) { _authFailCounts.Clear(); _authLockedUntil.Clear(); }
+                int c;
+                _authFailCounts.TryGetValue(ipKey, out c);
+                c++;
+                _authFailCounts[ipKey] = c;
+                if (c >= MaxAuthFailuresBeforeLockout)
+                {
+                    _authLockedUntil[ipKey] = DateTime.UtcNow.Add(AuthLockoutDuration);
+                    return true;
+                }
+                return false;
+            }
+        }
+
+        private void ClearAuthFailures(string ipKey)
+        {
+            lock (_rateLock)
+            {
+                _authFailCounts.Remove(ipKey);
+                _authLockedUntil.Remove(ipKey);
             }
         }
 
@@ -1158,13 +1251,20 @@ namespace AIKeepAlivePower
                         if (method == "GET" && path == "/api/ping")
                         {
                             WriteResponse(stream, "200 OK", "application/json; charset=utf-8",
-                                "{\"ok\":true,\"service\":\"ai-keepalive-power\",\"version\":\"2.1\"}");
+                                "{\"ok\":true,\"service\":\"ai-keepalive-power\",\"version\":\"2.2\"}");
                             return;
                         }
 
                         if (method == "GET" && path == "/")
                         {
                             WriteResponse(stream, "200 OK", "text/html; charset=utf-8", BuildFallbackWebHtml());
+                            return;
+                        }
+
+                        if (IsAuthLockedOut(ipKey))
+                        {
+                            WriteResponse(stream, "429 Too Many Requests", "application/json; charset=utf-8",
+                                "{\"ok\":false,\"error\":\"auth_locked_out\"}");
                             return;
                         }
 
@@ -1186,10 +1286,16 @@ namespace AIKeepAlivePower
 
                         if (!NetworkHelper.ConstantTimeEquals(suppliedToken, _token))
                         {
-                            WriteResponse(stream, "401 Unauthorized", "application/json; charset=utf-8",
-                                "{\"ok\":false,\"error\":\"unauthorized\"}");
+                            bool lockedNow = RecordAuthFailure(ipKey);
+                            WriteResponse(
+                                stream,
+                                lockedNow ? "429 Too Many Requests" : "401 Unauthorized",
+                                "application/json; charset=utf-8",
+                                lockedNow ? "{\"ok\":false,\"error\":\"auth_locked_out\"}" : "{\"ok\":false,\"error\":\"unauthorized\"}");
                             return;
                         }
+
+                        ClearAuthFailures(ipKey);
 
                         if (method == "GET" && path == "/api/status")
                         {
@@ -1574,7 +1680,7 @@ namespace AIKeepAlivePower
             {
                 Text = "重置 Token",
                 Location = new Point(322, 372),
-                Size = new Size(102, 32),
+                Size = new Size(92, 32),
                 FlatStyle = FlatStyle.Flat,
                 BackColor = Color.FromArgb(71, 85, 105),
                 ForeColor = Color.White,
@@ -1587,24 +1693,24 @@ namespace AIKeepAlivePower
                 RefreshInfo();
             };
 
-            var refreshBtn = new Button
+            var fwBtn = new Button
             {
-                Text = "刷新网卡",
-                Location = new Point(434, 372),
-                Size = new Size(90, 32),
+                Text = "放行防火墙",
+                Location = new Point(422, 372),
+                Size = new Size(94, 32),
                 FlatStyle = FlatStyle.Flat,
                 BackColor = Color.FromArgb(48, 56, 68),
                 ForeColor = Color.White,
                 Cursor = Cursors.Hand
             };
-            refreshBtn.FlatAppearance.BorderSize = 0;
-            refreshBtn.Click += delegate { RefreshInfo(); };
+            fwBtn.FlatAppearance.BorderSize = 0;
+            fwBtn.Click += delegate { ConfigureFirewallRule(); };
 
             var closeBtn = new Button
             {
-                Text = "关闭",
-                Location = new Point(534, 372),
-                Size = new Size(90, 32),
+                Text = "刷新 / 关闭",
+                Location = new Point(524, 372),
+                Size = new Size(100, 32),
                 FlatStyle = FlatStyle.Flat,
                 BackColor = Color.FromArgb(48, 56, 68),
                 ForeColor = Color.White,
@@ -1617,10 +1723,45 @@ namespace AIKeepAlivePower
             Controls.Add(_toggleRemoteBtn);
             Controls.Add(_copyPairBtn);
             Controls.Add(regenBtn);
-            Controls.Add(refreshBtn);
+            Controls.Add(fwBtn);
             Controls.Add(closeBtn);
 
             RefreshInfo();
+        }
+
+        private void ConfigureFirewallRule()
+        {
+            try
+            {
+                var state = PowerEngine.LoadState();
+                int port = state.RemotePort > 0 ? state.RemotePort : 18765;
+                string exe = Application.ExecutablePath.Replace("'", "''");
+                string remoteAddr = state.RemoteTailscaleOnly
+                    ? "@('100.64.0.0/10')"
+                    : "@('100.64.0.0/10','LocalSubnet')";
+                string psCmd =
+                    "$r='AI KeepAlive Power Remote API';" +
+                    "Get-NetFirewallRule -DisplayName $r -ErrorAction SilentlyContinue | Remove-NetFirewallRule;" +
+                    "New-NetFirewallRule -DisplayName $r -Direction Inbound -Action Allow -Protocol TCP -LocalPort " + port +
+                    " -Program '" + exe + "' -RemoteAddress " + remoteAddr + " -Profile Any | Out-Null";
+                var psi = new ProcessStartInfo
+                {
+                    FileName = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.System), @"WindowsPowerShell\v1.0\powershell.exe"),
+                    Arguments = "-NoProfile -ExecutionPolicy Bypass -Command \"" + psCmd + "\"",
+                    UseShellExecute = true,
+                    Verb = "runas"
+                };
+                using (var p = Process.Start(psi))
+                {
+                    if (p != null) p.WaitForExit(15000);
+                }
+                MessageBox.Show("防火墙规则已更新（TCP " + port + "，仅放行" + (state.RemoteTailscaleOnly ? "Tailscale" : "Tailscale 与局域网") + "）。",
+                    "防火墙配置完成", MessageBoxButtons.OK, MessageBoxIcon.Information);
+            }
+            catch (Exception ex)
+            {
+                MessageBox.Show("配置防火墙取消或失败：" + ex.Message, "提示", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            }
         }
 
         public void RefreshInfo()
@@ -1769,7 +1910,23 @@ namespace AIKeepAlivePower
             }
 
             _syncTimer = new System.Windows.Forms.Timer { Interval = 30000 };
-            _syncTimer.Tick += delegate { RefreshState(); };
+            _syncTimer.Tick += delegate
+            {
+                RefreshState();
+                // Keep resident footprint minimal after HTTP bursts when no UI dialog is open
+                if ((_statusDialog == null || _statusDialog.IsDisposed) &&
+                    (_pairingDialog == null || _pairingDialog.IsDisposed))
+                {
+                    try
+                    {
+                        using (var p = Process.GetCurrentProcess())
+                        {
+                            if (p.WorkingSet64 > 10L * 1024L * 1024L) TrimMemory();
+                        }
+                    }
+                    catch { }
+                }
+            };
             _syncTimer.Start();
 
             RefreshState();

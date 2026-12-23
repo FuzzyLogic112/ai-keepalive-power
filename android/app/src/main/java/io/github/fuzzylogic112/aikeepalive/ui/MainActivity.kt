@@ -77,6 +77,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var tvPcEvents: TextView
 
     private var currentNodes: List<PcNode> = emptyList()
+    private var suppressSpinnerCallback: Boolean = false
 
     private val notifPermLauncher = registerForActivityResult(
         ActivityResultContracts.RequestPermission()
@@ -353,6 +354,10 @@ class MainActivity : AppCompatActivity() {
 
         spNodes.onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
             override fun onItemSelected(parent: AdapterView<*>?, view: View?, pos: Int, id: Long) {
+                if (suppressSpinnerCallback) {
+                    suppressSpinnerCallback = false
+                    return
+                }
                 val node = currentNodes.getOrNull(pos) ?: return
                 prefs.selectedNodeId = node.id
                 bindNodeHeader(node)
@@ -397,6 +402,7 @@ class MainActivity : AppCompatActivity() {
         cardRemoteStatus.visibility = View.VISIBLE
 
         val labels = currentNodes.map { "${it.name}  (${it.baseUrl})" }
+        suppressSpinnerCallback = true
         spNodes.adapter = ArrayAdapter(this, android.R.layout.simple_spinner_dropdown_item, labels)
 
         val savedIdx = currentNodes.indexOfFirst { it.id == prefs.selectedNodeId }.takeIf { it >= 0 } ?: 0
