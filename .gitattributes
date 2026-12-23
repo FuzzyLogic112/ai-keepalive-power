@@ -1,0 +1,7 @@
+# Ensure GitHub Linguist accurately reflects core languages (C#, PowerShell, Batchfile)
+*.cs linguist-detectable=true
+*.ps1 linguist-detectable=true
+*.bat linguist-detectable=true
+docs/** linguist-documentation
+assets/** linguist-vendored
+*.md linguist-documentation

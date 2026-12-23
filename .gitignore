@@ -1,0 +1,12 @@
+# Local machine runtime state (contains per-machine power scheme GUIDs)
+state.json
+
+# Compiled binaries (build locally via build.bat or download from Releases)
+*.exe
+*.pdb
+*.lnk
+
+# OS / editor artifacts
+.DS_Store
+Thumbs.db
+*.log
