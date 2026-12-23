@@ -1,7 +1,12 @@
-# Ensure GitHub Linguist accurately reflects core languages (C#, PowerShell, Batchfile)
+# Ensure GitHub Linguist accurately reflects core languages (C#, Kotlin, PowerShell, Batchfile)
 *.cs linguist-detectable=true
+*.kt linguist-detectable=true
 *.ps1 linguist-detectable=true
 *.bat linguist-detectable=true
+*.xml linguist-documentation
+*.kts linguist-documentation
+*.pro linguist-documentation
+*.yml linguist-documentation
 docs/** linguist-documentation
 assets/** linguist-vendored
 *.md linguist-documentation

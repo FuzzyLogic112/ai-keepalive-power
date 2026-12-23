@@ -1,0 +1,292 @@
+package io.github.fuzzylogic112.aikeepalive.service
+
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.app.Service
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
+import android.content.pm.ServiceInfo
+import android.net.wifi.WifiManager
+import android.os.BatteryManager
+import android.os.Build
+import android.os.IBinder
+import android.os.PowerManager
+import androidx.core.app.NotificationCompat
+import androidx.core.content.ContextCompat
+import io.github.fuzzylogic112.aikeepalive.R
+import io.github.fuzzylogic112.aikeepalive.data.PrefsStore
+import io.github.fuzzylogic112.aikeepalive.ui.MainActivity
+import java.util.concurrent.CopyOnWriteArrayList
+
+data class LocalKeepAliveSnapshot(
+    val serviceRunning: Boolean,
+    val cpuLockHeld: Boolean,
+    val wifiLockHeld: Boolean,
+    val pluggedIn: Boolean,
+    val batteryPercent: Int,
+    val pausedForBattery: Boolean
+)
+
+class KeepAliveService : Service() {
+
+    private lateinit var prefs: PrefsStore
+    private var cpuWakeLock: PowerManager.WakeLock? = null
+    private var wifiLock: WifiManager.WifiLock? = null
+    private var powerReceiverRegistered = false
+
+    private val powerReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            evaluateLocksAndNotification()
+        }
+    }
+
+    override fun onCreate() {
+        super.onCreate()
+        prefs = PrefsStore(this)
+        createNotificationChannel()
+        val filter = IntentFilter().apply {
+            addAction(Intent.ACTION_POWER_CONNECTED)
+            addAction(Intent.ACTION_POWER_DISCONNECTED)
+            addAction(Intent.ACTION_BATTERY_CHANGED)
+        }
+        ContextCompat.registerReceiver(this, powerReceiver, filter, ContextCompat.RECEIVER_NOT_EXPORTED)
+        powerReceiverRegistered = true
+        isRunning = true
+    }
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        when (intent?.action) {
+            ACTION_STOP -> {
+                prefs.serviceDesiredActive = false
+                releaseLocks()
+                stopForeground(STOP_FOREGROUND_REMOVE)
+                stopSelf()
+                return START_NOT_STICKY
+            }
+            ACTION_REFRESH -> {
+                evaluateLocksAndNotification()
+                return START_STICKY
+            }
+            else -> {
+                prefs.serviceDesiredActive = true
+                evaluateLocksAndNotification()
+                return START_STICKY
+            }
+        }
+    }
+
+    override fun onDestroy() {
+        releaseLocks()
+        if (powerReceiverRegistered) {
+            try {
+                unregisterReceiver(powerReceiver)
+            } catch (_: Exception) {
+            }
+            powerReceiverRegistered = false
+        }
+        isRunning = false
+        val power = readBatteryInfo(this)
+        updateSnapshot(
+            LocalKeepAliveSnapshot(
+                serviceRunning = false,
+                cpuLockHeld = false,
+                wifiLockHeld = false,
+                pluggedIn = power.first,
+                batteryPercent = power.second,
+                pausedForBattery = false
+            )
+        )
+        KeepAliveTileService.requestTileSync(this)
+        super.onDestroy()
+    }
+
+    override fun onBind(intent: Intent?): IBinder? = null
+
+    private fun evaluateLocksAndNotification() {
+        val (plugged, pct) = readBatteryInfo(this)
+        val shouldHold = !prefs.onlyWhenCharging || plugged
+        val pausedForBattery = prefs.onlyWhenCharging && !plugged
+
+        if (shouldHold) {
+            acquireCpuLock()
+            if (prefs.keepWifiLock) {
+                acquireWifiLock()
+            } else {
+                releaseWifiLock()
+            }
+        } else {
+            releaseLocks()
+        }
+
+        val cpuHeld = cpuWakeLock?.isHeld == true
+        val wifiHeld = wifiLock?.isHeld == true
+
+        val snapshot = LocalKeepAliveSnapshot(
+            serviceRunning = true,
+            cpuLockHeld = cpuHeld,
+            wifiLockHeld = wifiHeld,
+            pluggedIn = plugged,
+            batteryPercent = pct,
+            pausedForBattery = pausedForBattery
+        )
+        updateSnapshot(snapshot)
+
+        val notification = buildNotification(snapshot)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            startForeground(NOTIF_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
+        } else {
+            startForeground(NOTIF_ID, notification)
+        }
+        KeepAliveTileService.requestTileSync(this)
+    }
+
+    @Suppress("WakelockTimeout")
+    private fun acquireCpuLock() {
+        if (cpuWakeLock?.isHeld == true) return
+        val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
+        cpuWakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "AIKeepAlive:CpuWakeLock").apply {
+            setReferenceCounted(false)
+            acquire()
+        }
+    }
+
+    @Suppress("DEPRECATION")
+    private fun acquireWifiLock() {
+        if (wifiLock?.isHeld == true) return
+        val wm = applicationContext.getSystemService(Context.WIFI_SERVICE) as WifiManager
+        val mode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            WifiManager.WIFI_MODE_FULL_LOW_LATENCY
+        } else {
+            WifiManager.WIFI_MODE_FULL_HIGH_PERF
+        }
+        wifiLock = wm.createWifiLock(mode, "AIKeepAlive:WifiLock").apply {
+            setReferenceCounted(false)
+            acquire()
+        }
+    }
+
+    private fun releaseWifiLock() {
+        try {
+            if (wifiLock?.isHeld == true) wifiLock?.release()
+        } catch (_: Exception) {
+        }
+        wifiLock = null
+    }
+
+    private fun releaseLocks() {
+        try {
+            if (cpuWakeLock?.isHeld == true) cpuWakeLock?.release()
+        } catch (_: Exception) {
+        }
+        cpuWakeLock = null
+        releaseWifiLock()
+    }
+
+    private fun createNotificationChannel() {
+        val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        val channel = NotificationChannel(
+            CHANNEL_ID,
+            "AI 节点常驻保活服务",
+            NotificationManager.IMPORTANCE_LOW
+        ).apply {
+            description = "保持本机安卓在插电时不被 Doze 深度休眠或断开 Wi-Fi"
+            setShowBadge(false)
+        }
+        nm.createNotificationChannel(channel)
+    }
+
+    private fun buildNotification(s: LocalKeepAliveSnapshot): Notification {
+        val openIntent = Intent(this, MainActivity::class.java)
+        val openPi = PendingIntent.getActivity(
+            this, 0, openIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+
+        val stopIntent = Intent(this, KeepAliveService::class.java).apply { action = ACTION_STOP }
+        val stopPi = PendingIntent.getService(
+            this, 1, stopIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+
+        val title = when {
+            s.pausedForBattery -> "AI 常驻已暂停（未插电保护 · ${s.batteryPercent}%）"
+            else -> "AI 节点保活运行中（${if (s.pluggedIn) "已插电" else "电池"} ${s.batteryPercent}%）"
+        }
+        val content = when {
+            s.pausedForBattery -> "已释放唤醒锁保护电池，插上充电器后自动恢复保活"
+            else -> "CPU 锁：${if (s.cpuLockHeld) "生效" else "关闭"} · Wi-Fi 锁：${if (s.wifiLockHeld) "生效" else "关闭"}"
+        }
+
+        return NotificationCompat.Builder(this, CHANNEL_ID)
+            .setSmallIcon(R.drawable.ic_bolt_24)
+            .setContentTitle(title)
+            .setContentText(content)
+            .setOngoing(true)
+            .setOnlyAlertOnce(true)
+            .setContentIntent(openPi)
+            .addAction(0, "停止保活", stopPi)
+            .build()
+    }
+
+    companion object {
+        const val CHANNEL_ID = "ai_keepalive_channel"
+        const val NOTIF_ID = 20261
+        const val ACTION_START = "io.github.fuzzylogic112.aikeepalive.START"
+        const val ACTION_STOP = "io.github.fuzzylogic112.aikeepalive.STOP"
+        const val ACTION_REFRESH = "io.github.fuzzylogic112.aikeepalive.REFRESH"
+
+        @Volatile
+        var isRunning: Boolean = false
+            private set
+
+        @Volatile
+        var currentSnapshot: LocalKeepAliveSnapshot? = null
+            private set
+
+        private val listeners = CopyOnWriteArrayList<(LocalKeepAliveSnapshot) -> Unit>()
+
+        fun addListener(l: (LocalKeepAliveSnapshot) -> Unit) {
+            listeners.add(l)
+        }
+
+        fun removeListener(l: (LocalKeepAliveSnapshot) -> Unit) {
+            listeners.remove(l)
+        }
+
+        private fun updateSnapshot(s: LocalKeepAliveSnapshot) {
+            currentSnapshot = s
+            for (l in listeners) {
+                l(s)
+            }
+        }
+
+        fun readBatteryInfo(context: Context): Pair<Boolean, Int> {
+            val status = context.registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
+            val plugged = (status?.getIntExtra(BatteryManager.EXTRA_PLUGGED, 0) ?: 0) != 0
+            val level = status?.getIntExtra(BatteryManager.EXTRA_LEVEL, -1) ?: -1
+            val scale = status?.getIntExtra(BatteryManager.EXTRA_SCALE, 100) ?: 100
+            val pct = if (level >= 0 && scale > 0) (level * 100) / scale else 100
+            return plugged to pct
+        }
+
+        fun start(context: Context) {
+            val intent = Intent(context, KeepAliveService::class.java).apply { action = ACTION_START }
+            ContextCompat.startForegroundService(context, intent)
+        }
+
+        fun stop(context: Context) {
+            val intent = Intent(context, KeepAliveService::class.java).apply { action = ACTION_STOP }
+            context.startService(intent)
+        }
+
+        fun refresh(context: Context) {
+            if (!isRunning) return
+            val intent = Intent(context, KeepAliveService::class.java).apply { action = ACTION_REFRESH }
+            context.startService(intent)
+        }
+    }
+}

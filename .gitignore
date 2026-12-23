@@ -1,10 +1,20 @@
-# Local machine runtime state (contains per-machine power scheme GUIDs)
+# Local machine runtime state (contains per-machine power scheme GUIDs & remote token)
 state.json
 
-# Compiled binaries (build locally via build.bat or download from Releases)
+# Compiled Windows binaries
 *.exe
 *.pdb
 *.lnk
+
+# Android build outputs & local config
+android/.gradle/
+android/build/
+android/app/build/
+android/local.properties
+*.apk
+*.aab
+*.jks
+*.keystore
 
 # OS / editor artifacts
 .DS_Store

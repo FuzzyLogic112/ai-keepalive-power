@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">AI 远程常驻</string>
+    <string name="tile_label">AI 常驻保活</string>
+    <string name="tab_local">本机保活</string>
+    <string name="tab_remote">远程电脑</string>
+</resources>

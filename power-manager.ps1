@@ -170,11 +170,15 @@ function Ensure-AiScheme {
         $prevName = '平衡'
     }
 
-    Save-State ([PSCustomObject]@{
+    $newState = [ordered]@{
         aiSchemeGuid       = $aiGuid
         previousSchemeGuid = $prevGuid
         previousSchemeName = $prevName
-    })
+    }
+    if ($null -ne $state.remoteEnabled) { $newState['remoteEnabled'] = [bool]$state.remoteEnabled }
+    if ($null -ne $state.remotePort)    { $newState['remotePort']    = [int]$state.remotePort }
+    if ($null -ne $state.remoteToken)   { $newState['remoteToken']   = [string]$state.remoteToken }
+    Save-State ([PSCustomObject]$newState)
 
     # 插电（AC）：长期常驻 + 防 S0 息屏冻结 + 合盖不休眠 + 不断网 + 空闲降频控温
     # 电池（DC）：拔电自动恢复睡眠与合盖睡眠，防塞包里过热或耗干电池

@@ -1,53 +1,54 @@
-# AI KeepAlive Power · AI 远程常驻电源管理
+# AI KeepAlive Power · AI 远程常驻多端套件（Windows + Android）
 
-![AI 远程常驻电源管理封面](docs/cover.png)
+![AI 远程常驻多端套件封面](docs/cover.png)
 
-> 专为 Windows 10 / 11（尤其是 **S0 现代待机 / Modern Standby** 笔记本）远程运行 AI / Agent 打造的**原生电源方案 + 极简系统托盘管理工具**。
+> 专为远程 AI / Agent 长期运行设计的 **Windows + Android 双端原生工具**：底层 0 占用保活、专治笔记本 S0 现代待机息屏冻结与合盖休眠、安卓端二合一（本机插电防休眠 + 经 **Tailscale / 局域网** 远程控制 Windows 电脑），**完全不需要自购服务器**。
 
-## 核心特点
+---
 
-- **底层方案真正 0 占用**：通过 Windows 原生 `powercfg` 创建独立的「AI 远程常驻」电源方案，**不改动系统原有的「平衡 / 高性能」方案**；哪怕退出托盘程序或重启电脑，电源策略依然自动生效（0 MB 内存 / 0% CPU）。
-- **极简原生系统托盘（零外部依赖）**：纯 C# WinForms 源码（`src/AIKeepAliveTray.cs`），用 Windows 系统自带的 `.NET Framework 4.x csc.exe` 一键编译成约 **74 KB** 单文件程序，实测常驻工作集仅 **~2.3 MB 内存 / ~0% CPU**，无常驻大窗口、无 Electron / Node 膨胀。
-- **专治 S0 现代待机笔记本“息屏即冻结”坑**：插电模式下关闭空闲睡眠、空闲息屏、`Win+L` 锁屏 30 秒灭屏、无人参与 2 分钟回睡，并把 Wi-Fi 节能设为最高性能，避免后台 AI / SSH / 远程 Agent 被 DAM 限流断连。
-- **插电合盖不休眠 + 拔电自动安全保护**：插电时合盖不休眠、空闲 CPU 最小状态降至 `5%` 降温降噪；拔掉电源后自动切换为电池保护策略（合盖即睡眠、5 分钟空闲睡眠），避免笔记本装包过热或耗干电池。
-- **内置合盖待机日志自检**：直接读取 `Microsoft-Windows-Kernel-Power`（Event `506 / 507 / 42 / 107`）系统日志，一键确认物理合盖是否被主板固件强制拦截进 S0 待机。
+## 核心特性
+
+### 1. Windows 端（C# + PowerShell + Batchfile）
+- **底层真正 0 占用**：基于 Windows 原生 `powercfg` 创建独立「AI 远程常驻」电源方案，不改动原有「平衡 / 高性能」方案；退出托盘或重启电脑后策略依然自动生效（0 MB 内存 / 0% CPU）。
+- **专治 S0 现代待机（Modern Standby）坑**：插电模式下禁用空闲睡眠、空闲息屏、`Win+L` 锁屏 30 秒灭屏、无人参与 2 分钟回睡，Wi-Fi 节能设为最高性能，空闲 CPU 最小状态降至 `5%` 降温降噪，且支持**插电合盖不休眠 / 拔电合盖自动睡眠保护**。
+- **轻量单文件托盘（免外部依赖）**：纯 C# WinForms 源码（`src/AIKeepAliveTray.cs`），调用 Windows 自带 `.NET Framework 4.x csc.exe` 一键编译成约 85 KB 可执行文件，空闲工作集仅几 MB 内存、~0% CPU。
+- **免管理员远程控制 API（默认关闭，按需开启）**：内置基于 `TcpListener` 的极简 HTTP 接口（默认端口 `18765`，无需管理员 `urlacl`），自动识别 Tailscale (`100.64.0.0/10`) 与真实物理局域网 IP（自动过滤 VMware/WSL/Hyper-V 虚拟网卡），32 位随机 Bearer Token 鉴权，**仅开放查状态 / 开启常驻 / 恢复日常 3 个白名单动作**，并附带浏览器兜底控制页（`GET /`）。
+
+### 2. Android 端（原生 Kotlin · 二合一 App）
+- **Tab 1 · 本机安卓保活（把手机/备用机当 24×7 AI 节点）**：
+  - 前台常驻服务（符合 Android 14 `specialUse` 规范）持有 `PARTIAL_WAKE_LOCK` + `WIFI_MODE_FULL_LOW_LATENCY`；
+  - **插电自动保活 / 拔电自动释放保护电池**，实时监听充电状态；
+  - 支持通知栏一键停止、系统下拉控制中心 **Quick Settings Tile 快捷磁贴**、电池优化白名单一键跳转自检。
+- **Tab 2 · 远程 Windows 电脑控制台（支持管理多台电脑）**：
+  - 支持「从剪贴板一键解析配对码」（粘贴电脑托盘复制的 `aikeepalive://pair?...` 一键绑定）；
+  - 实时查看电脑在线延迟、电源方案、插电与电量、9 项核心电源参数及最近 5 条 S0 待机日志（`Kernel-Power Event 506/507`）；
+  - 一键远程切换「开启 AI 远程常驻（合盖不休眠）」与「恢复日常电源模式」。
 
 ---
 
 ## 快速开始
 
-### 方式 A：轻量系统托盘（推荐，点鼠标切换）
+### 一、Windows 端编译与启动
 
-1. 双击根目录下的 `build.bat`（无需安装 Visual Studio / .NET SDK，直接调用 Windows 内置 `csc.exe` 秒编译生成 `AIKeepAliveTray.exe`）。
-2. 双击运行 `AIKeepAliveTray.exe`（可右键创建桌面快捷方式方便启动）：
-   - **绿灯闪电**：已开启「AI 远程常驻」且已插电（AC）
-   - **橙灯闪电**：已开启「AI 远程常驻」但当前未插电（DC 电池保护会生效，提醒插电）
-   - **灰灯圆点**：当前为日常电源模式
-3. **左键单击托盘图标**打开精简状态面板（查看实时 AC/DC 电源项与最近 5 条 S0 待机日志）；**右键托盘图标**可一键切换模式、开关「开机自动启动托盘」、打开工具目录或退出托盘（退出托盘不会影响已激活的底层电源方案）。
+1. 双击根目录 `build.bat`（直接调用 Windows 内置 `csc.exe`，无需安装 Visual Studio 或 .NET SDK），生成 `AIKeepAliveTray.exe`。
+2. 双击运行 `AIKeepAliveTray.exe`（可发送快捷方式到桌面方便启动）：
+   - **绿灯闪电**：AI 远程常驻已开启（已插电）
+   - **橙灯闪电**：未插电提醒（电池保护会生效）
+   - **灰灯圆点**：日常电源模式
+3. 如需纯零占用命令行切换（不跑托盘进程），直接双击 `1-开启AI远程常驻.bat`、`2-恢复日常电源模式.bat`、`3-查看当前电源与合盖检测.bat`。
 
-### 方式 B：纯零占用批处理脚本（不跑任何托盘进程）
+### 二、Android 端获取 APK 与配对（Tailscale / 局域网）
 
-- `1-开启AI远程常驻.bat`：创建/校准并激活「AI 远程常驻」独立电源方案
-- `2-恢复日常电源模式.bat`：一键恢复此前使用的日常方案（兼容 S0 下非激活时隐藏的内置「高性能」方案）
-- `3-查看当前电源与合盖检测.bat`：命令行查看各项电源值与近期系统待机日志
-- 卸载独立方案：在终端运行 `powershell -ExecutionPolicy Bypass -File .\power-manager.ps1 -Action remove`
-
-*(托盘程序与批处理脚本共用同一份本地 `state.json`，状态完全同步。)*
-
----
-
-## 「AI 远程常驻」默认电源策略一览
-
-| 设置项 | 插电 (AC) | 电池 (DC) | 设计目的 |
-| :--- | :--- | :--- | :--- |
-| 空闲自动睡眠 | **从不** | 5 分钟 | 远程挂机不睡；拔电自动省电 |
-| 空闲关闭屏幕 | **从不** | 4 分钟 | 避开 S0 现代待机“息屏即冻结后台进程”坑 |
-| 锁屏后关闭屏幕（`Win+L`） | **从不** | 30 秒 | 锁屏离开也不触发 30 秒灭屏进入 S0 |
-| 无人参与睡眠超时 | **从不** | 2 分钟 | 防止远程唤醒无键鼠输入 2 分钟后再次回睡 |
-| 合上笔记本盖子 | **不采取任何操作** | **睡眠** | 插电可合盖挂机；拔电合盖自动睡防过热 |
-| Wi-Fi 无线网卡节能 | **最高性能（不节能）** | 中等节能 | 防止 Wi-Fi 闲置降功耗导致远程断连 |
-| 空闲关闭硬盘 / USB 暂停 | **从不 / 已禁用** | 1 分钟 / 已启用 | 减少远程读写与外设唤醒卡顿 |
-| CPU 最小 ~ 最大状态 | **5% ~ 100%** | 5% ~ 100% | 空闲自动降频降温降噪，AI 负载时满血运行 |
+1. **获取 APK（无需在本地装 Android SDK）**：
+   - 打开本仓库的 **Actions → Build Android APK**，下载最新成功构建产出物 `AIKeepAlive-Android-APK`（内含 `AIKeepAlive-Android-v2.0.0-debug.apk`）安装到安卓手机；
+   - 或在已安装 Android SDK 的环境下进入 `android/` 运行 `gradle assembleDebug`。
+2. **手机配对 Windows 电脑**：
+   - 在 Windows 右下角托盘右键勾选 **「开启手机远程控制（Tailscale / 局域网）」**；
+   - 点击 **「手机配对信息与远程地址...」** → 点击 **「复制安卓配对码」** 发送到手机；
+   - 打开安卓端 **「远程电脑」** Tab → 点 **「+ 配对 / 添加电脑」** → **「从剪贴板一键解析电脑配对码」** → 保存连接。
+3. **同 Wi-Fi vs 外网跨网（Tailscale）**：
+   - **同一 Wi-Fi 下**：直接用电脑局域网地址（`http://192.168.x.x:18765`），无需任何额外软件；
+   - **出门在外（4G/5G 跨网）**：在 Windows 电脑与安卓手机上各自安装免费的 [Tailscale](https://tailscale.com) 并登录同一账号，在电脑配对窗口点 **「刷新网卡」** 即可自动识别 `http://100.x.y.z:18765`，手机重新配对或修改地址即可全程加密直连。
 
 ---
 
@@ -56,28 +57,36 @@
 ```text
 ai-keepalive-power/
 ├── src/
-│   └── AIKeepAliveTray.cs          # 原生 C# 系统托盘管理器（零外部依赖）
-├── assets/
-│   └── app.ico                     # 多分辨率应用图标
-├── docs/
-│   └── cover.png                   # README 封面图
-├── build.bat                       # 调用 Windows 内置 csc.exe 一键编译 EXE
-├── power-manager.ps1               # PowerShell 核心电源方案管理引擎
-├── 1-开启AI远程常驻.bat             # CLI 一键开启
-├── 2-恢复日常电源模式.bat           # CLI 一键恢复日常方案
-├── 3-查看当前电源与合盖检测.bat     # CLI 状态与 Event 506 检测
-├── .gitattributes                  # 规范 GitHub Linguist 主力语言统计
-├── .gitignore                      # 忽略本地 state.json 与编译产物
-└── LICENSE                         # MIT License
+│   └── AIKeepAliveTray.cs                # Windows 原生 C# 轻量托盘 + 免管理员远程 API
+├── android/                              # Android 原生 Kotlin 二合一应用（本机保活 + 远程控电脑）
+│   ├── app/src/main/java/.../
+│   │   ├── data/PrefsStore.kt            # 本地策略与多节点配置 + 配对码解析
+│   │   ├── net/PcApiClient.kt            # 轻量 HTTP + Bearer Token 远程控制客户端
+│   │   ├── service/KeepAliveService.kt   # Android 14 前台服务（CPU/Wi-Fi 锁 + 拔电保护）
+│   │   ├── service/KeepAliveTileService.kt # 系统下拉快捷开关磁贴
+│   │   ├── service/BootReceiver.kt       # 可选重启恢复
+│   │   └── ui/MainActivity.kt            # 双 Tab 暗色主界面
+│   └── ...
+├── .github/workflows/android-apk.yml     # GitHub Actions 云端自动构建 APK
+├── assets/app.ico                        # 多分辨率应用图标
+├── docs/cover.png                        # README 封面图
+├── build.bat                             # 调用 Windows 内置 csc.exe 一键编译 EXE
+├── power-manager.ps1                     # PowerShell 核心电源方案引擎
+├── 1-开启AI远程常驻.bat                   # CLI 一键开启
+├── 2-恢复日常电源模式.bat                 # CLI 一键恢复日常方案
+├── 3-查看当前电源与合盖检测.bat           # CLI 状态与 Event 506 检测
+├── .gitattributes                        # 规范 GitHub Linguist 主力语言统计
+├── .gitignore                            # 忽略本地 state.json 与编译产物
+└── LICENSE                               # MIT License
 ```
 
 ---
 
-## 使用提醒
+## 安全与使用提醒
 
-1. **S0 笔记本建议先做一次 2 分钟合盖自检**：开启「AI 远程常驻」并插电合盖等待 2 分钟后掀开，点击托盘查看状态面板或运行 `3-查看当前电源与合盖检测.bat`。若无新增 `Event 506` 说明固件完全放行合盖挂机；若主板固件硬性拦截合盖触发 S0，可改为“微开一条缝 + 亮度最低”或配合 HDMI 显卡欺骗器使用。
-2. **OEM 电源快捷键提示**：部分品牌笔记本自带电源管理服务（如 `Fn+Q` 切换性能/安静模式）可能会重置系统当前电源方案，切换后再点击一次托盘「开启 AI 远程常驻」即可。
-3. **合盖散热安全**：长期插电合盖运行高负载 AI 时，请将笔记本置于硬质平面并保持底部与转轴出风口畅通。
+- **鉴权与暴露面**：远程接口默认关闭，开启后仅接受匹配的 32 位随机 Token，且只提供固定的电源查询/切换接口；Windows 防火墙首次弹窗请选择「仅允许专用网络」。
+- **国产安卓防杀后台**：首次使用本机保活功能时，请在 App 首页点击「加入电池白名单」，并按手机厂商习惯允许后台无限制运行。
+- **合盖散热与 OEM 快捷键**：插电合盖跑高负载 AI 时请放于硬质桌面保持通风；部分笔记本按 `Fn+Q` 切换性能模式后可能重置系统电源方案，点击托盘或手机端重新开启即可。
 
 ## License
 

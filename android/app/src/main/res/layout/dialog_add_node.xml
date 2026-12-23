@@ -1,0 +1,46 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:app="http://schemas.android.com/apk/res-auto"
+    android:layout_width="match_parent"
+    android:layout_height="wrap_content"
+    android:orientation="vertical"
+    android:padding="18dp">
+
+    <com.google.android.material.button.MaterialButton
+        android:id="@+id/btnParseClipboard"
+        android:layout_width="match_parent"
+        android:layout_height="44dp"
+        android:text="从剪贴板一键解析电脑配对码"
+        android:textColor="@color/text_primary"
+        android:textSize="13sp"
+        app:backgroundTint="@color/blue_btn"
+        app:cornerRadius="9dp" />
+
+    <EditText
+        android:id="@+id/etNodeName"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="12dp"
+        android:hint="电脑备注名（如：家用笔记本）"
+        android:inputType="text"
+        android:singleLine="true" />
+
+    <EditText
+        android:id="@+id/etNodeUrl"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="8dp"
+        android:hint="地址（Tailscale http://100.x.y.z:18765 或局域网 IP）"
+        android:inputType="textUri"
+        android:singleLine="true" />
+
+    <EditText
+        android:id="@+id/etNodeToken"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="8dp"
+        android:hint="电脑托盘访问 Token（32位字符）"
+        android:inputType="textNoSuggestions"
+        android:singleLine="true" />
+
+</LinearLayout>

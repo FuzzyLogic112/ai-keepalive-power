@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<network-security-config>
+    <!-- Allow cleartext HTTP for LAN (192.168.x.x) and WireGuard-encrypted Tailscale (100.x.y.z) endpoints -->
+    <base-config cleartextTrafficPermitted="true" />
+</network-security-config>
