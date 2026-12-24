@@ -10,7 +10,7 @@
 
 ### 1. Windows 端（C# + PowerShell + Batchfile）
 - **底层真正 0 占用**：基于 Windows 原生 `powercfg` 创建独立「AI 远程常驻」电源方案，不改动原有「平衡 / 高性能」方案；退出托盘或重启电脑后策略依然自动生效（0 MB 内存 / 0% CPU）。
-- **专治 S0 现代待机（Modern Standby）与屏保坑**：无论插电（AC）或电池（DC）均可激活常驻——禁用空闲睡眠、空闲息屏、`Win+L` 锁屏 30 秒灭屏、无人参与 2 分钟回睡，Wi-Fi 节能设为最高性能，空闲 CPU 最小状态降至 `5%` 降温降噪，合盖不休眠，并附带 `ES_DISPLAY_REQUIRED` 屏幕常亮锁与系统屏保自动抑制。
+- **专治 S0 现代待机（Modern Standby）与定时屏保坑**：无论插电（AC）或电池（DC）均可激活常驻——禁用空闲睡眠、空闲息屏、`Win+L` 锁屏 30 秒灭屏、无人参与 2 分钟回睡，Wi-Fi 节能设为最高性能，空闲 CPU 最小状态降至 `5%` 降温降噪，合盖不休眠；并内置**三层防屏保触发引擎**（内核 `ES_DISPLAY_REQUIRED` + 同步写入系统与注册表关闭 `ScreenSaveActive` + 闲置每 25 秒零像素位移 `SendInput` 重置空闲计时器），连带拦截第三方画报/屏保定时弹出，切回日常模式自动还原原屏保设置。
 - **轻量单文件托盘（免外部依赖）**：纯 C# WinForms 源码（`src/AIKeepAliveTray.cs`），调用 Windows 自带 `.NET Framework 4.x csc.exe` 一键编译成约 85 KB 可执行文件，空闲工作集仅几 MB 内存、~0% CPU。
 - **免管理员远程控制 API（默认关闭，按需开启）**：内置基于 `TcpListener` 的极简 HTTP 接口（默认端口 `18765`，无需管理员 `urlacl`），自动识别 Tailscale (`100.64.0.0/10`) 与真实物理局域网 IP（自动过滤 VMware/WSL/Hyper-V 虚拟网卡），32 位随机 Bearer Token 鉴权，**仅开放查状态 / 开启常驻 / 恢复日常 3 个白名单动作**，并附带浏览器兜底控制页（`GET /`）。
 

@@ -49,25 +49,25 @@ jobs:
             echo "$ANDROID_KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/release.keystore"
             export ANDROID_KEYSTORE_PATH="$RUNNER_TEMP/release.keystore"
             gradle assembleRelease --no-daemon
-            cp app/build/outputs/apk/release/app-release.apk ../AIKeepAlive-Android-v2.3.0-release.apk
+            cp app/build/outputs/apk/release/app-release.apk ../AIKeepAlive-Android-v2.3.1-release.apk
             rm -f "$RUNNER_TEMP/release.keystore"
           else
             gradle assembleDebug --no-daemon
-            cp app/build/outputs/apk/debug/app-debug.apk ../AIKeepAlive-Android-v2.3.0-debug.apk
+            cp app/build/outputs/apk/debug/app-debug.apk ../AIKeepAlive-Android-v2.3.1-debug.apk
           fi
 
       - name: Generate Android SHA-256 checksum
         run: |
-          sha256sum AIKeepAlive-Android-v2.3.0-*.apk > SHA256SUMS-android.txt
+          sha256sum AIKeepAlive-Android-v2.3.1-*.apk > SHA256SUMS-android.txt
           cat SHA256SUMS-android.txt
-          ls -lh AIKeepAlive-Android-v2.3.0-*.apk
+          ls -lh AIKeepAlive-Android-v2.3.1-*.apk
 
       - name: Upload Android APK artifact
         uses: actions/upload-artifact@v4
         with:
           name: AIKeepAlive-Android-APK
           path: |
-            AIKeepAlive-Android-v2.3.0-*.apk
+            AIKeepAlive-Android-v2.3.1-*.apk
             SHA256SUMS-android.txt
           if-no-files-found: error
 

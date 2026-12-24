@@ -56,6 +56,12 @@ namespace AIKeepAlive {
     public static class PowerApi {
         [DllImport("kernel32.dll", SetLastError = true)]
         public static extern bool GetSystemPowerStatus(out SYSTEM_POWER_STATUS lpSystemPowerStatus);
+
+        [DllImport("user32.dll", SetLastError = true)]
+        public static extern bool SystemParametersInfo(uint uiAction, uint uiParam, IntPtr pvParam, uint fWinIni);
+
+        [DllImport("user32.dll", SetLastError = true)]
+        public static extern bool SystemParametersInfo(uint uiAction, uint uiParam, ref bool pvParam, uint fWinIni);
     }
 }
 "@
@@ -288,10 +294,23 @@ function Ensure-AiScheme {
         $prevName = '平衡'
     }
 
+    $prevSsActive = $false
+    if ($null -ne $state.screenSaverSuppressed -and [bool]$state.screenSaverSuppressed) {
+        $prevSsActive = [bool]$state.previousScreenSaveActive
+    } else {
+        $curSs = $false
+        if ([AIKeepAlive.PowerApi]::SystemParametersInfo(0x0010, 0, [ref]$curSs, 0)) {
+            $prevSsActive = $curSs
+        }
+    }
+    [AIKeepAlive.PowerApi]::SystemParametersInfo(0x0011, 0, [IntPtr]::Zero, 0x0003) | Out-Null
+
     $newState = [ordered]@{
-        aiSchemeGuid       = $aiGuid
-        previousSchemeGuid = $prevGuid
-        previousSchemeName = $prevName
+        aiSchemeGuid             = $aiGuid
+        previousSchemeGuid       = $prevGuid
+        previousSchemeName       = $prevName
+        screenSaverSuppressed    = $true
+        previousScreenSaveActive = $prevSsActive
     }
     if ($null -ne $state.remoteEnabled)       { $newState['remoteEnabled']       = [bool]$state.remoteEnabled }
     if ($null -ne $state.remotePort)          { $newState['remotePort']          = [int]$state.remotePort }
@@ -444,6 +463,22 @@ try {
                     throw '切回日常电源方案失败。'
                 }
             }
+            if ($null -ne $state.screenSaverSuppressed -and [bool]$state.screenSaverSuppressed) {
+                $restoreVal = if ([bool]$state.previousScreenSaveActive) { 1 } else { 0 }
+                [AIKeepAlive.PowerApi]::SystemParametersInfo(0x0011, [uint32]$restoreVal, [IntPtr]::Zero, 0x0003) | Out-Null
+                $upd = [ordered]@{
+                    aiSchemeGuid             = $state.aiSchemeGuid
+                    previousSchemeGuid       = $state.previousSchemeGuid
+                    previousSchemeName       = $state.previousSchemeName
+                    screenSaverSuppressed    = $false
+                    previousScreenSaveActive = [bool]$state.previousScreenSaveActive
+                }
+                if ($null -ne $state.remoteEnabled)       { $upd['remoteEnabled']       = [bool]$state.remoteEnabled }
+                if ($null -ne $state.remotePort)          { $upd['remotePort']          = [int]$state.remotePort }
+                if ($null -ne $state.remoteToken)         { $upd['remoteToken']         = [string]$state.remoteToken }
+                if ($null -ne $state.remoteTailscaleOnly) { $upd['remoteTailscaleOnly'] = [bool]$state.remoteTailscaleOnly }
+                Save-State ([PSCustomObject]$upd)
+            }
             $nowActive = Get-ActiveScheme
             if ($nowActive) {
                 Write-Host ("[成功] 已恢复日常电源方案：{0} ({1})" -f $nowActive.Name, $nowActive.Guid) -ForegroundColor Green
@@ -484,6 +519,10 @@ try {
             & $PowerCfgExe /delete $ai.Guid | Out-Null
             if ($LASTEXITCODE -ne 0) {
                 throw "删除电源方案失败: $($ai.Guid)"
+            }
+            if ($null -ne $state.screenSaverSuppressed -and [bool]$state.screenSaverSuppressed) {
+                $restoreVal = if ([bool]$state.previousScreenSaveActive) { 1 } else { 0 }
+                [AIKeepAlive.PowerApi]::SystemParametersInfo(0x0011, [uint32]$restoreVal, [IntPtr]::Zero, 0x0003) | Out-Null
             }
             Invoke-WithStateLock {
                 if (Test-Path -LiteralPath $StatePath) { Remove-Item -LiteralPath $StatePath -Force }

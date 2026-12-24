@@ -26,7 +26,36 @@ namespace AIKeepAlivePower
 
         public const uint SPI_GETSCREENSAVEACTIVE = 0x0010;
         public const uint SPI_SETSCREENSAVEACTIVE = 0x0011;
+        public const uint SPIF_UPDATEINIFILE      = 0x0001;
         public const uint SPIF_SENDCHANGE         = 0x0002;
+
+        public const uint INPUT_MOUSE             = 0;
+        public const uint MOUSEEVENTF_MOVE        = 0x0001;
+
+        [StructLayout(LayoutKind.Sequential)]
+        public struct LASTINPUTINFO
+        {
+            public uint cbSize;
+            public uint dwTime;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        public struct MOUSEINPUT
+        {
+            public int dx;
+            public int dy;
+            public uint mouseData;
+            public uint dwFlags;
+            public uint time;
+            public IntPtr dwExtraInfo;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        public struct INPUT
+        {
+            public uint type;
+            public MOUSEINPUT mi;
+        }
 
         [DllImport("user32.dll", SetLastError = true)]
         public static extern bool DestroyIcon(IntPtr hIcon);
@@ -45,6 +74,32 @@ namespace AIKeepAlivePower
 
         [DllImport("user32.dll", SetLastError = true)]
         public static extern bool SystemParametersInfo(uint uiAction, uint uiParam, ref bool pvParam, uint fWinIni);
+
+        [DllImport("user32.dll", SetLastError = true)]
+        public static extern bool GetLastInputInfo(ref LASTINPUTINFO plii);
+
+        [DllImport("user32.dll", SetLastError = true)]
+        public static extern uint SendInput(uint nInputs, INPUT[] pInputs, int cbSize);
+
+        public static uint GetUserIdleMilliseconds()
+        {
+            var lii = new LASTINPUTINFO { cbSize = (uint)Marshal.SizeOf(typeof(LASTINPUTINFO)) };
+            if (!GetLastInputInfo(ref lii)) return 0;
+            return unchecked((uint)Environment.TickCount - lii.dwTime);
+        }
+
+        public static bool SendZeroMoveKeepAlive()
+        {
+            var inputs = new INPUT[1];
+            inputs[0].type = INPUT_MOUSE;
+            inputs[0].mi.dx = 0;
+            inputs[0].mi.dy = 0;
+            inputs[0].mi.mouseData = 0;
+            inputs[0].mi.dwFlags = MOUSEEVENTF_MOVE;
+            inputs[0].mi.time = 0;
+            inputs[0].mi.dwExtraInfo = IntPtr.Zero;
+            return SendInput(1, inputs, Marshal.SizeOf(typeof(INPUT))) == 1;
+        }
     }
 
     internal sealed class AppState
@@ -56,6 +111,8 @@ namespace AIKeepAlivePower
         public int RemotePort { get; set; }
         public string RemoteToken { get; set; }
         public bool RemoteTailscaleOnly { get; set; }
+        public bool ScreenSaverSuppressed { get; set; }
+        public bool PreviousScreenSaveActive { get; set; }
 
         public AppState()
         {
@@ -451,6 +508,10 @@ namespace AIKeepAlivePower
             state.RemoteToken = JsonMini.ExtractString(raw, "remoteToken");
             bool? tsOnly = JsonMini.ExtractBool(raw, "remoteTailscaleOnly");
             if (tsOnly.HasValue) state.RemoteTailscaleOnly = tsOnly.Value;
+            bool? ssSup = JsonMini.ExtractBool(raw, "screenSaverSuppressed");
+            if (ssSup.HasValue) state.ScreenSaverSuppressed = ssSup.Value;
+            bool? prevSs = JsonMini.ExtractBool(raw, "previousScreenSaveActive");
+            if (prevSs.HasValue) state.PreviousScreenSaveActive = prevSs.Value;
             return state;
         }
 
@@ -490,7 +551,9 @@ namespace AIKeepAlivePower
                 sb.AppendFormat("  \"remoteEnabled\": {0},{1}", state.RemoteEnabled ? "true" : "false", Environment.NewLine);
                 sb.AppendFormat("  \"remotePort\": {0},{1}", state.RemotePort > 0 ? state.RemotePort : 18765, Environment.NewLine);
                 sb.AppendFormat("  \"remoteToken\": \"{0}\",{1}", JsonMini.Escape(state.RemoteToken ?? ""), Environment.NewLine);
-                sb.AppendFormat("  \"remoteTailscaleOnly\": {0}{1}", state.RemoteTailscaleOnly ? "true" : "false", Environment.NewLine);
+                sb.AppendFormat("  \"remoteTailscaleOnly\": {0},{1}", state.RemoteTailscaleOnly ? "true" : "false", Environment.NewLine);
+                sb.AppendFormat("  \"screenSaverSuppressed\": {0},{1}", state.ScreenSaverSuppressed ? "true" : "false", Environment.NewLine);
+                sb.AppendFormat("  \"previousScreenSaveActive\": {0}{1}", state.PreviousScreenSaveActive ? "true" : "false", Environment.NewLine);
                 sb.AppendLine("}");
 
                 string tmpPath = StatePath + ".tmp." + Process.GetCurrentProcess().Id;
@@ -577,6 +640,45 @@ namespace AIKeepAlivePower
             {
                 throw new InvalidOperationException("设置直流电源项失败: " + setting + " -> " + outDc.Trim());
             }
+        }
+
+        public static void SuppressWindowsScreenSaver(AppState state)
+        {
+            if (state == null) return;
+            bool dirty = false;
+            if (!state.ScreenSaverSuppressed)
+            {
+                bool curActive = false;
+                if (NativeMethods.SystemParametersInfo(NativeMethods.SPI_GETSCREENSAVEACTIVE, 0, ref curActive, 0))
+                {
+                    state.PreviousScreenSaveActive = curActive;
+                }
+                else
+                {
+                    state.PreviousScreenSaveActive = false;
+                }
+                state.ScreenSaverSuppressed = true;
+                dirty = true;
+            }
+            // Persist ScreenSaveActive=0 to both active session and registry (HKCU\Control Panel\Desktop)
+            NativeMethods.SystemParametersInfo(
+                NativeMethods.SPI_SETSCREENSAVEACTIVE,
+                0,
+                IntPtr.Zero,
+                NativeMethods.SPIF_UPDATEINIFILE | NativeMethods.SPIF_SENDCHANGE);
+            if (dirty) SaveState(state);
+        }
+
+        public static void RestoreWindowsScreenSaver(AppState state)
+        {
+            if (state == null || !state.ScreenSaverSuppressed) return;
+            NativeMethods.SystemParametersInfo(
+                NativeMethods.SPI_SETSCREENSAVEACTIVE,
+                state.PreviousScreenSaveActive ? 1u : 0u,
+                IntPtr.Zero,
+                NativeMethods.SPIF_UPDATEINIFILE | NativeMethods.SPIF_SENDCHANGE);
+            state.ScreenSaverSuppressed = false;
+            SaveState(state);
         }
 
         public static void EnableAiMode()
@@ -680,6 +782,7 @@ namespace AIKeepAlivePower
                 state.AiSchemeGuid = aiGuid;
                 state.PreviousSchemeGuid = prevGuid;
                 state.PreviousSchemeName = prevName;
+                SuppressWindowsScreenSaver(state);
                 SaveState(state);
                 InvalidateStatusCache();
             }
@@ -711,6 +814,7 @@ namespace AIKeepAlivePower
                     }
                 }
 
+                RestoreWindowsScreenSaver(state);
                 InvalidateStatusCache();
                 return GetActiveScheme();
             }
@@ -958,6 +1062,11 @@ namespace AIKeepAlivePower
             sb.AppendFormat("当前供电状态：{0}（电量 {1}%）{2}",
                 onAc ? "已插电 (AC)" : "使用电池 (DC)",
                 pct,
+                Environment.NewLine);
+            bool ssActiveNow = false;
+            NativeMethods.SystemParametersInfo(NativeMethods.SPI_GETSCREENSAVEACTIVE, 0, ref ssActiveNow, 0);
+            sb.AppendFormat("防屏保触发  ：{0}{1}",
+                isAi ? ("已取消屏保触发（系统屏保=" + (ssActiveNow ? "开" : "关") + " · ES_DISPLAY_REQUIRED + 零位移空闲重置）") : ("跟随日常模式（系统屏保=" + (ssActiveNow ? "开" : "关") + "）"),
                 Environment.NewLine);
             string scopeDesc = state.RemoteTailscaleOnly ? "仅 Tailscale + 本机" : "Tailscale + 局域网 + 本机";
             sb.AppendFormat("手机远程控制：{0}{1}",
@@ -1268,7 +1377,7 @@ namespace AIKeepAlivePower
                         if (method == "GET" && path == "/api/ping")
                         {
                             WriteResponse(stream, "200 OK", "application/json; charset=utf-8",
-                                "{\"ok\":true,\"service\":\"ai-keepalive-power\",\"version\":\"2.3\"}");
+                                "{\"ok\":true,\"service\":\"ai-keepalive-power\",\"version\":\"2.3.1\"}");
                             return;
                         }
 
@@ -1854,8 +1963,6 @@ namespace AIKeepAlivePower
         private PairingDialog _pairingDialog;
         private bool _currentIsAi;
         private bool _displayWakeLockHeld;
-        private bool _screenSaverSuppressed;
-        private bool _originalScreenSaverActive;
         private volatile bool _exiting;
         private string _lastBgError;
 
@@ -1929,7 +2036,7 @@ namespace AIKeepAlivePower
                 }
             }
 
-            _syncTimer = new System.Windows.Forms.Timer { Interval = 30000 };
+            _syncTimer = new System.Windows.Forms.Timer { Interval = 25000 };
             _syncTimer.Tick += delegate
             {
                 RefreshState();
@@ -2000,33 +2107,30 @@ namespace AIKeepAlivePower
             });
         }
 
-        private void ApplyDisplayWakeAndScreenSaverGuard(bool holdActive)
+        private void ApplyDisplayWakeAndScreenSaverGuard(bool holdActive, AppState state)
         {
             if (holdActive)
             {
-                // Assert both system & display execution state to keep screen awake and block screensavers
+                // Layer 1: Assert kernel execution state (prevents sleep, monitor off, and native screensaver)
                 NativeMethods.SetThreadExecutionState(
                     NativeMethods.ES_CONTINUOUS |
                     NativeMethods.ES_SYSTEM_REQUIRED |
                     NativeMethods.ES_DISPLAY_REQUIRED);
                 _displayWakeLockHeld = true;
 
-                if (!_screenSaverSuppressed)
+                // Layer 2: Ensure Windows ScreenSaveActive is persisted as 0 (session + registry)
+                bool ssNow = false;
+                if (!state.ScreenSaverSuppressed ||
+                    (NativeMethods.SystemParametersInfo(NativeMethods.SPI_GETSCREENSAVEACTIVE, 0, ref ssNow, 0) && ssNow))
                 {
-                    bool active = false;
-                    if (NativeMethods.SystemParametersInfo(NativeMethods.SPI_GETSCREENSAVEACTIVE, 0, ref active, 0))
-                    {
-                        _originalScreenSaverActive = active;
-                        if (active)
-                        {
-                            NativeMethods.SystemParametersInfo(
-                                NativeMethods.SPI_SETSCREENSAVEACTIVE,
-                                0,
-                                IntPtr.Zero,
-                                NativeMethods.SPIF_SENDCHANGE);
-                            _screenSaverSuppressed = true;
-                        }
-                    }
+                    PowerEngine.SuppressWindowsScreenSaver(state);
+                }
+
+                // Layer 3: Zero-pixel mouse move ONLY when idle >= 20s to reset GetLastInputInfo()
+                // Defeats stubborn third-party screensavers (e.g. Lenovo ScreenSaverPlayer) without moving cursor or pressing keys
+                if (NativeMethods.GetUserIdleMilliseconds() >= 20000)
+                {
+                    NativeMethods.SendZeroMoveKeepAlive();
                 }
             }
             else
@@ -2036,14 +2140,9 @@ namespace AIKeepAlivePower
                     NativeMethods.SetThreadExecutionState(NativeMethods.ES_CONTINUOUS);
                     _displayWakeLockHeld = false;
                 }
-                if (_screenSaverSuppressed)
+                if (state != null && state.ScreenSaverSuppressed)
                 {
-                    NativeMethods.SystemParametersInfo(
-                        NativeMethods.SPI_SETSCREENSAVEACTIVE,
-                        _originalScreenSaverActive ? 1u : 0u,
-                        IntPtr.Zero,
-                        NativeMethods.SPIF_SENDCHANGE);
-                    _screenSaverSuppressed = false;
+                    PowerEngine.RestoreWindowsScreenSaver(state);
                 }
             }
         }
@@ -2067,8 +2166,8 @@ namespace AIKeepAlivePower
                 string remoteTag = _remoteServer.IsRunning ? " · 远程开" : "";
                 string activeName = active != null ? active.Name : "未知";
 
-                // Hold display wake lock + temporarily suppress Windows screensaver whenever AI mode is active (AC or DC)
-                ApplyDisplayWakeAndScreenSaverGuard(isAi);
+                // Hold display wake lock + disable Windows screensaver + reset idle clock whenever AI mode is active
+                ApplyDisplayWakeAndScreenSaverGuard(isAi, state);
 
                 if (isAi)
                 {
@@ -2308,7 +2407,11 @@ namespace AIKeepAlivePower
         private void ExitApp()
         {
             _exiting = true;
-            ApplyDisplayWakeAndScreenSaverGuard(false);
+            if (_displayWakeLockHeld)
+            {
+                NativeMethods.SetThreadExecutionState(NativeMethods.ES_CONTINUOUS);
+                _displayWakeLockHeld = false;
+            }
             _syncTimer.Stop();
             _syncTimer.Dispose();
             SystemEvents.PowerModeChanged -= OnSystemPowerModeChanged;

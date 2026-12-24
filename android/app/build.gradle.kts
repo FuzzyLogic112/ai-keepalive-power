@@ -11,8 +11,8 @@ android {
         applicationId = "io.github.fuzzylogic112.aikeepalive"
         minSdk = 26
         targetSdk = 34
-        versionCode = 4
-        versionName = "2.3.0"
+        versionCode = 5
+        versionName = "2.3.1"
     }
 
     val ksPath = System.getenv("ANDROID_KEYSTORE_PATH")
