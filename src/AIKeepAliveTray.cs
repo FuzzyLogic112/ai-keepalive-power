@@ -645,38 +645,32 @@ namespace AIKeepAlivePower
         public static void SuppressWindowsScreenSaver(AppState state)
         {
             if (state == null) return;
-            bool dirty = false;
+            bool previous = state.PreviousScreenSaveActive;
+            if (!state.ScreenSaverSuppressed &&
+                !NativeMethods.SystemParametersInfo(NativeMethods.SPI_GETSCREENSAVEACTIVE, 0, ref previous, 0))
+                return; // Do not change a setting we cannot restore.
+
+            if (!NativeMethods.SystemParametersInfo(
+                NativeMethods.SPI_SETSCREENSAVEACTIVE, 0, IntPtr.Zero,
+                NativeMethods.SPIF_UPDATEINIFILE | NativeMethods.SPIF_SENDCHANGE))
+                return;
             if (!state.ScreenSaverSuppressed)
             {
-                bool curActive = false;
-                if (NativeMethods.SystemParametersInfo(NativeMethods.SPI_GETSCREENSAVEACTIVE, 0, ref curActive, 0))
-                {
-                    state.PreviousScreenSaveActive = curActive;
-                }
-                else
-                {
-                    state.PreviousScreenSaveActive = false;
-                }
+                state.PreviousScreenSaveActive = previous;
                 state.ScreenSaverSuppressed = true;
-                dirty = true;
+                SaveState(state);
             }
-            // Persist ScreenSaveActive=0 to both active session and registry (HKCU\Control Panel\Desktop)
-            NativeMethods.SystemParametersInfo(
-                NativeMethods.SPI_SETSCREENSAVEACTIVE,
-                0,
-                IntPtr.Zero,
-                NativeMethods.SPIF_UPDATEINIFILE | NativeMethods.SPIF_SENDCHANGE);
-            if (dirty) SaveState(state);
         }
 
         public static void RestoreWindowsScreenSaver(AppState state)
         {
             if (state == null || !state.ScreenSaverSuppressed) return;
-            NativeMethods.SystemParametersInfo(
+            if (!NativeMethods.SystemParametersInfo(
                 NativeMethods.SPI_SETSCREENSAVEACTIVE,
                 state.PreviousScreenSaveActive ? 1u : 0u,
                 IntPtr.Zero,
-                NativeMethods.SPIF_UPDATEINIFILE | NativeMethods.SPIF_SENDCHANGE);
+                NativeMethods.SPIF_UPDATEINIFILE | NativeMethods.SPIF_SENDCHANGE))
+                throw new InvalidOperationException("恢复屏保失败，已保留原始设置以便重试。");
             state.ScreenSaverSuppressed = false;
             SaveState(state);
         }
@@ -1064,9 +1058,10 @@ namespace AIKeepAlivePower
                 pct,
                 Environment.NewLine);
             bool ssActiveNow = false;
-            NativeMethods.SystemParametersInfo(NativeMethods.SPI_GETSCREENSAVEACTIVE, 0, ref ssActiveNow, 0);
+            bool ssKnown = NativeMethods.SystemParametersInfo(NativeMethods.SPI_GETSCREENSAVEACTIVE, 0, ref ssActiveNow, 0);
+            string ssLabel = ssKnown ? (ssActiveNow ? "开" : "关") : "未知";
             sb.AppendFormat("防屏保触发  ：{0}{1}",
-                isAi ? ("已取消屏保触发（系统屏保=" + (ssActiveNow ? "开" : "关") + " · ES_DISPLAY_REQUIRED + 零位移空闲重置）") : ("跟随日常模式（系统屏保=" + (ssActiveNow ? "开" : "关") + "）"),
+                isAi ? ("常驻模式（系统屏保=" + ssLabel + " · ES_DISPLAY_REQUIRED + 零位移空闲重置）") : ("跟随日常模式（系统屏保=" + ssLabel + "）"),
                 Environment.NewLine);
             string scopeDesc = state.RemoteTailscaleOnly ? "仅 Tailscale + 本机" : "Tailscale + 局域网 + 本机";
             sb.AppendFormat("手机远程控制：{0}{1}",
