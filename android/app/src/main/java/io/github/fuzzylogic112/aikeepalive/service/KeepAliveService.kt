@@ -26,6 +26,7 @@ data class LocalKeepAliveSnapshot(
     val serviceRunning: Boolean,
     val cpuLockHeld: Boolean,
     val wifiLockHeld: Boolean,
+    val ultraLowLatencyWifi: Boolean,
     val pluggedIn: Boolean,
     val batteryPercent: Int
 )
@@ -35,6 +36,7 @@ class KeepAliveService : Service() {
     private lateinit var prefs: PrefsStore
     private var cpuWakeLock: PowerManager.WakeLock? = null
     private var wifiLock: WifiManager.WifiLock? = null
+    private var currentWifiLockMode: Int = -1
     private var powerReceiverRegistered = false
     private var foregroundStarted = false
 
@@ -48,10 +50,10 @@ class KeepAliveService : Service() {
         super.onCreate()
         prefs = PrefsStore(this)
         createNotificationChannel()
+        // Only listen to discrete AC plug/unplug events (no continuous ACTION_BATTERY_CHANGED wakeups)
         val filter = IntentFilter().apply {
             addAction(Intent.ACTION_POWER_CONNECTED)
             addAction(Intent.ACTION_POWER_DISCONNECTED)
-            addAction(Intent.ACTION_BATTERY_CHANGED)
         }
         ContextCompat.registerReceiver(this, powerReceiver, filter, ContextCompat.RECEIVER_NOT_EXPORTED)
         powerReceiverRegistered = true
@@ -95,6 +97,7 @@ class KeepAliveService : Service() {
                 serviceRunning = false,
                 cpuLockHeld = false,
                 wifiLockHeld = false,
+                ultraLowLatencyWifi = false,
                 pluggedIn = power.first,
                 batteryPercent = power.second
             )
@@ -110,8 +113,9 @@ class KeepAliveService : Service() {
 
         // Always acquire keep-alive locks regardless of charging state
         acquireCpuLock()
+        val wantUltraLowLatency = prefs.keepWifiLock && prefs.ultraLowLatencyWifi
         if (prefs.keepWifiLock) {
-            acquireWifiLock()
+            acquireWifiLock(wantUltraLowLatency)
         } else {
             releaseWifiLock()
         }
@@ -123,6 +127,7 @@ class KeepAliveService : Service() {
             serviceRunning = true,
             cpuLockHeld = cpuHeld,
             wifiLockHeld = wifiHeld,
+            ultraLowLatencyWifi = wifiHeld && wantUltraLowLatency,
             pluggedIn = plugged,
             batteryPercent = pct
         )
@@ -153,18 +158,20 @@ class KeepAliveService : Service() {
     }
 
     @Suppress("DEPRECATION")
-    private fun acquireWifiLock() {
-        if (wifiLock?.isHeld == true) return
-        val wm = applicationContext.getSystemService(Context.WIFI_SERVICE) as WifiManager
-        val mode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+    private fun acquireWifiLock(ultraLowLatency: Boolean) {
+        val targetMode = if (ultraLowLatency && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             WifiManager.WIFI_MODE_FULL_LOW_LATENCY
         } else {
             WifiManager.WIFI_MODE_FULL_HIGH_PERF
         }
-        wifiLock = wm.createWifiLock(mode, "AIKeepAlive:WifiLock").apply {
+        if (wifiLock?.isHeld == true && currentWifiLockMode == targetMode) return
+        releaseWifiLock()
+        val wm = applicationContext.getSystemService(Context.WIFI_SERVICE) as WifiManager
+        wifiLock = wm.createWifiLock(targetMode, "AIKeepAlive:WifiLock").apply {
             setReferenceCounted(false)
             acquire()
         }
+        currentWifiLockMode = targetMode
     }
 
     private fun releaseWifiLock() {
@@ -173,6 +180,7 @@ class KeepAliveService : Service() {
         } catch (_: Exception) {
         }
         wifiLock = null
+        currentWifiLockMode = -1
     }
 
     private fun releaseLocks() {
@@ -210,8 +218,13 @@ class KeepAliveService : Service() {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
 
-        val title = "AI 节点保活运行中（${if (s.pluggedIn) "已插电" else "电池"} ${s.batteryPercent}%）"
-        val content = "CPU 锁：${if (s.cpuLockHeld) "生效" else "关闭"} · Wi-Fi 锁：${if (s.wifiLockHeld) "生效" else "关闭"}"
+        val wifiDesc = when {
+            !s.wifiLockHeld -> "关闭"
+            s.ultraLowLatencyWifi -> "超低延迟"
+            else -> "省电不断流"
+        }
+        val title = "AI 节点低功耗保活中（${if (s.pluggedIn) "已插电" else "电池"} ${s.batteryPercent}%）"
+        val content = "CPU 锁：${if (s.cpuLockHeld) "生效" else "关闭"} · Wi-Fi 锁：$wifiDesc"
 
         return NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_bolt_24)

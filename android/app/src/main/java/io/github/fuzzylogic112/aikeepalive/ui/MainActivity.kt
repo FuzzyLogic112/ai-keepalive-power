@@ -53,6 +53,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var tvLocalLockInfo: TextView
     private lateinit var btnToggleLocal: MaterialButton
     private lateinit var swWifiLock: MaterialSwitch
+    private lateinit var swUltraLowLatency: MaterialSwitch
     private lateinit var swBootAuto: MaterialSwitch
     private lateinit var tvBatteryWhitelistStatus: TextView
     private lateinit var btnBatteryWhitelist: MaterialButton
@@ -123,6 +124,9 @@ class MainActivity : AppCompatActivity() {
     override fun onStart() {
         super.onStart()
         KeepAliveService.addListener(localListener)
+        if (KeepAliveService.isRunning) {
+            KeepAliveService.refresh(this)
+        }
         refreshLocalUi()
         refreshComplianceUi()
     }
@@ -147,6 +151,7 @@ class MainActivity : AppCompatActivity() {
         tvLocalLockInfo = findViewById(R.id.tvLocalLockInfo)
         btnToggleLocal = findViewById(R.id.btnToggleLocal)
         swWifiLock = findViewById(R.id.swWifiLock)
+        swUltraLowLatency = findViewById(R.id.swUltraLowLatency)
         swBootAuto = findViewById(R.id.swBootAuto)
         tvBatteryWhitelistStatus = findViewById(R.id.tvBatteryWhitelistStatus)
         btnBatteryWhitelist = findViewById(R.id.btnBatteryWhitelist)
@@ -190,10 +195,17 @@ class MainActivity : AppCompatActivity() {
 
     private fun setupLocalTab() {
         swWifiLock.isChecked = prefs.keepWifiLock
+        swUltraLowLatency.isChecked = prefs.ultraLowLatencyWifi
+        swUltraLowLatency.isEnabled = prefs.keepWifiLock
         swBootAuto.isChecked = prefs.autoStartOnBoot
 
         swWifiLock.setOnCheckedChangeListener { _, isChecked ->
             prefs.keepWifiLock = isChecked
+            swUltraLowLatency.isEnabled = isChecked
+            KeepAliveService.refresh(this)
+        }
+        swUltraLowLatency.setOnCheckedChangeListener { _, isChecked ->
+            prefs.ultraLowLatencyWifi = isChecked
             KeepAliveService.refresh(this)
         }
         swBootAuto.setOnCheckedChangeListener { _, isChecked ->
@@ -229,6 +241,7 @@ class MainActivity : AppCompatActivity() {
                     serviceRunning = false,
                     cpuLockHeld = false,
                     wifiLockHeld = false,
+                    ultraLowLatencyWifi = false,
                     pluggedIn = plugged,
                     batteryPercent = pct
                 )
@@ -262,9 +275,14 @@ class MainActivity : AppCompatActivity() {
         } else {
             "当前供电：使用电池（电量 ${s.batteryPercent}%）"
         }
+        val wifiText = when {
+            !s.wifiLockHeld -> "未持有"
+            s.ultraLowLatencyWifi -> "超低延迟锁"
+            else -> "省电不断流锁"
+        }
         tvLocalPowerInfo.text = powerText
         tvLocalLockInfo.text =
-            "CPU 唤醒锁：${if (s.cpuLockHeld) "已持有" else "未持有"}  |  Wi-Fi 锁：${if (s.wifiLockHeld) "已持有" else "未持有"}"
+            "CPU 唤醒锁：${if (s.cpuLockHeld) "已持有" else "未持有"}  |  Wi-Fi 锁：$wifiText"
     }
 
     private fun refreshComplianceUi() {

@@ -5,6 +5,7 @@ using System.Diagnostics.Eventing.Reader;
 using System.Drawing;
 using System.Drawing.Drawing2D;
 using System.IO;
+using System.Management;
 using System.Net;
 using System.Net.NetworkInformation;
 using System.Net.Sockets;
@@ -81,6 +82,44 @@ namespace AIKeepAlivePower
         [DllImport("user32.dll", SetLastError = true)]
         public static extern uint SendInput(uint nInputs, INPUT[] pInputs, int cbSize);
 
+        [DllImport("powrprof.dll", SetLastError = true)]
+        public static extern uint PowerGetActiveScheme(IntPtr UserRootPowerKey, out IntPtr ActivePolicyGuid);
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        public static extern IntPtr LocalFree(IntPtr hMem);
+
+        public static string TryGetActiveSchemeGuidNative()
+        {
+            IntPtr ptr = IntPtr.Zero;
+            try
+            {
+                uint err = PowerGetActiveScheme(IntPtr.Zero, out ptr);
+                if (err != 0 || ptr == IntPtr.Zero) return null;
+                Guid g = (Guid)Marshal.PtrToStructure(ptr, typeof(Guid));
+                return g.ToString("D").ToLowerInvariant();
+            }
+            catch
+            {
+                return null;
+            }
+            finally
+            {
+                if (ptr != IntPtr.Zero) LocalFree(ptr);
+            }
+        }
+
+        public static bool TryGetLastInputTick(out uint dwTime)
+        {
+            var lii = new LASTINPUTINFO { cbSize = (uint)Marshal.SizeOf(typeof(LASTINPUTINFO)) };
+            if (!GetLastInputInfo(ref lii))
+            {
+                dwTime = 0;
+                return false;
+            }
+            dwTime = lii.dwTime;
+            return true;
+        }
+
         public static uint GetUserIdleMilliseconds()
         {
             var lii = new LASTINPUTINFO { cbSize = (uint)Marshal.SizeOf(typeof(LASTINPUTINFO)) };
@@ -102,6 +141,59 @@ namespace AIKeepAlivePower
         }
     }
 
+    internal static class BrightnessHelper
+    {
+        public static int GetBrightness()
+        {
+            try
+            {
+                using (var searcher = new ManagementObjectSearcher("root\\wmi", "SELECT CurrentBrightness FROM WmiMonitorBrightness"))
+                using (var results = searcher.Get())
+                {
+                    foreach (ManagementObject obj in results)
+                    {
+                        using (obj)
+                        {
+                            object val = obj["CurrentBrightness"];
+                            if (val != null) return Convert.ToInt32(val);
+                        }
+                    }
+                }
+            }
+            catch
+            {
+            }
+            return -1;
+        }
+
+        public static bool SetBrightness(int level)
+        {
+            if (level < 0) level = 0;
+            if (level > 100) level = 100;
+            try
+            {
+                using (var searcher = new ManagementObjectSearcher("root\\wmi", "SELECT * FROM WmiMonitorBrightnessMethods"))
+                using (var results = searcher.Get())
+                {
+                    bool ok = false;
+                    foreach (ManagementObject obj in results)
+                    {
+                        using (obj)
+                        {
+                            obj.InvokeMethod("WmiSetBrightness", new object[] { (uint)1, (byte)level });
+                            ok = true;
+                        }
+                    }
+                    return ok;
+                }
+            }
+            catch
+            {
+                return false;
+            }
+        }
+    }
+
     internal sealed class AppState
     {
         public string AiSchemeGuid { get; set; }
@@ -113,11 +205,15 @@ namespace AIKeepAlivePower
         public bool RemoteTailscaleOnly { get; set; }
         public bool ScreenSaverSuppressed { get; set; }
         public bool PreviousScreenSaveActive { get; set; }
+        public bool LowPowerAutoDim { get; set; }
+        public int SavedBrightness { get; set; }
 
         public AppState()
         {
             RemotePort = 18765;
             RemoteTailscaleOnly = false;
+            LowPowerAutoDim = true;
+            SavedBrightness = -1;
         }
     }
 
@@ -353,7 +449,16 @@ namespace AIKeepAlivePower
             "powercfg.exe");
 
         public const string AiSchemeName = "AI 远程常驻";
-        public const string AiSchemeDesc = "专为 AI 远程连接优化：无论插电或电池均保持不睡眠/不息屏/合盖不休眠/Wi-Fi最高性能/空闲CPU低频降热";
+        public const string AiSchemeDesc = "专为 AI 远程连接极致低功耗优化：插电/电池全天候不休眠、防 S0 息屏冻结、闲置极暗背光省电、空闲 CPU 5% 降频控温";
+
+        private static readonly object SchemeCacheLock = new object();
+        private static readonly Dictionary<string, string> KnownSchemeNames = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+        {
+            { "381b4222-f694-41f0-9685-ff5bb260df2e", "平衡" },
+            { "8c5e7fda-e8bf-4a96-9a85-a6e23a8c635c", "高性能" },
+            { "a1841308-3541-4fab-bc81-f71556f20b4a", "节能" },
+            { "e9a42b02-d5df-448d-aa00-03f14749eb61", "卓越性能" }
+        };
 
         public const string GuidSchemeBalanced = "381b4222-f694-41f0-9685-ff5bb260df2e";
         public const string GuidSubSleep       = "238c9fa8-0aad-41ed-83f4-97be242c8f20";
@@ -512,6 +617,10 @@ namespace AIKeepAlivePower
             if (ssSup.HasValue) state.ScreenSaverSuppressed = ssSup.Value;
             bool? prevSs = JsonMini.ExtractBool(raw, "previousScreenSaveActive");
             if (prevSs.HasValue) state.PreviousScreenSaveActive = prevSs.Value;
+            bool? autoDim = JsonMini.ExtractBool(raw, "lowPowerAutoDim");
+            if (autoDim.HasValue) state.LowPowerAutoDim = autoDim.Value;
+            int? savedBri = JsonMini.ExtractInt(raw, "savedBrightness");
+            if (savedBri.HasValue && savedBri.Value >= -1 && savedBri.Value <= 100) state.SavedBrightness = savedBri.Value;
             return state;
         }
 
@@ -553,7 +662,9 @@ namespace AIKeepAlivePower
                 sb.AppendFormat("  \"remoteToken\": \"{0}\",{1}", JsonMini.Escape(state.RemoteToken ?? ""), Environment.NewLine);
                 sb.AppendFormat("  \"remoteTailscaleOnly\": {0},{1}", state.RemoteTailscaleOnly ? "true" : "false", Environment.NewLine);
                 sb.AppendFormat("  \"screenSaverSuppressed\": {0},{1}", state.ScreenSaverSuppressed ? "true" : "false", Environment.NewLine);
-                sb.AppendFormat("  \"previousScreenSaveActive\": {0}{1}", state.PreviousScreenSaveActive ? "true" : "false", Environment.NewLine);
+                sb.AppendFormat("  \"previousScreenSaveActive\": {0},{1}", state.PreviousScreenSaveActive ? "true" : "false", Environment.NewLine);
+                sb.AppendFormat("  \"lowPowerAutoDim\": {0},{1}", state.LowPowerAutoDim ? "true" : "false", Environment.NewLine);
+                sb.AppendFormat("  \"savedBrightness\": {0}{1}", state.SavedBrightness, Environment.NewLine);
                 sb.AppendLine("}");
 
                 string tmpPath = StatePath + ".tmp." + Process.GetCurrentProcess().Id;
@@ -593,18 +704,60 @@ namespace AIKeepAlivePower
             return list;
         }
 
-        public static PowerSchemeInfo GetActiveScheme()
+        public static PowerSchemeInfo GetActiveScheme(AppState stateHint = null)
         {
+            if (stateHint != null)
+            {
+                lock (SchemeCacheLock)
+                {
+                    if (!string.IsNullOrEmpty(stateHint.AiSchemeGuid))
+                    {
+                        KnownSchemeNames[stateHint.AiSchemeGuid] = AiSchemeName;
+                    }
+                    if (!string.IsNullOrEmpty(stateHint.PreviousSchemeGuid) &&
+                        !string.IsNullOrEmpty(stateHint.PreviousSchemeName))
+                    {
+                        KnownSchemeNames[stateHint.PreviousSchemeGuid] = stateHint.PreviousSchemeName;
+                    }
+                }
+            }
+
+            // Fast zero-subprocess Win32 powrprof.dll path (0 powercfg.exe spawns during periodic polling)
+            string nativeGuid = NativeMethods.TryGetActiveSchemeGuidNative();
+            if (!string.IsNullOrEmpty(nativeGuid))
+            {
+                string cachedName;
+                lock (SchemeCacheLock)
+                {
+                    KnownSchemeNames.TryGetValue(nativeGuid, out cachedName);
+                }
+                if (!string.IsNullOrEmpty(cachedName))
+                {
+                    return new PowerSchemeInfo
+                    {
+                        Guid = nativeGuid,
+                        Name = cachedName,
+                        Active = true
+                    };
+                }
+            }
+
             string output;
             if (RunPowerCfg("/getactivescheme", out output) == 0 && !string.IsNullOrEmpty(output))
             {
                 var m = SchemeLineRegex.Match(output);
                 if (m.Success)
                 {
+                    string g = m.Groups[1].Value.ToLowerInvariant();
+                    string n = m.Groups[2].Value.Trim();
+                    lock (SchemeCacheLock)
+                    {
+                        KnownSchemeNames[g] = n;
+                    }
                     return new PowerSchemeInfo
                     {
-                        Guid = m.Groups[1].Value.ToLowerInvariant(),
-                        Name = m.Groups[2].Value.Trim(),
+                        Guid = g,
+                        Name = n,
                         Active = true
                     };
                 }
@@ -612,6 +765,10 @@ namespace AIKeepAlivePower
 
             foreach (var s in GetPowerSchemes())
             {
+                lock (SchemeCacheLock)
+                {
+                    KnownSchemeNames[s.Guid] = s.Name;
+                }
                 if (s.Active) return s;
             }
             return null;
@@ -738,9 +895,9 @@ namespace AIKeepAlivePower
                     SetPowerValue(aiGuid, GuidSubVideo,     GuidVideoIdle,     0,   0);
                     SetPowerValue(aiGuid, GuidSubVideo,     GuidVideoConLock,  0,   0);
                     SetPowerValue(aiGuid, GuidSubButtons,   GuidLidAction,     0,   0);
-                    SetPowerValue(aiGuid, GuidSubWlan,      GuidWlanSaving,    0,   0);
-                    SetPowerValue(aiGuid, GuidSubDisk,      GuidDiskIdle,      0,   0);
-                    SetPowerValue(aiGuid, GuidSubUsb,       GuidUsbSuspend,    0,   0);
+                    SetPowerValue(aiGuid, GuidSubWlan,      GuidWlanSaving,    0,   1);
+                    SetPowerValue(aiGuid, GuidSubDisk,      GuidDiskIdle,      0,   120);
+                    SetPowerValue(aiGuid, GuidSubUsb,       GuidUsbSuspend,    0,   1);
                     SetPowerValue(aiGuid, GuidSubProcessor, GuidProcMin,       5,   5);
                     SetPowerValue(aiGuid, GuidSubProcessor, GuidProcMax,       100, 100);
 
@@ -954,8 +1111,8 @@ namespace AIKeepAlivePower
                 }
             }
 
-            var active = GetActiveScheme();
             var state = LoadState();
+            var active = GetActiveScheme(state);
             var ps = SystemInformation.PowerStatus;
             bool onAc = ps.PowerLineStatus == PowerLineStatus.Online;
             int pct = (int)Math.Round(ps.BatteryLifePercent * 100);
@@ -1033,8 +1190,8 @@ namespace AIKeepAlivePower
 
         public static string BuildStatusReport(string lastError)
         {
-            var active = GetActiveScheme();
             var state = LoadState();
+            var active = GetActiveScheme(state);
             var ps = SystemInformation.PowerStatus;
             bool onAc = ps.PowerLineStatus == PowerLineStatus.Online;
             int pct = (int)Math.Round(ps.BatteryLifePercent * 100);
@@ -1062,6 +1219,12 @@ namespace AIKeepAlivePower
             string ssLabel = ssKnown ? (ssActiveNow ? "开" : "关") : "未知";
             sb.AppendFormat("防屏保触发  ：{0}{1}",
                 isAi ? ("常驻模式（系统屏保=" + ssLabel + " · ES_DISPLAY_REQUIRED + 零位移空闲重置）") : ("跟随日常模式（系统屏保=" + ssLabel + "）"),
+                Environment.NewLine);
+            int curBri = BrightnessHelper.GetBrightness();
+            string briTag = curBri >= 0 ? ("当前背光 " + curBri + "%") : "外接/台式显示器";
+            sb.AppendFormat("极致低功耗  ：powrprof 原生零子进程轮询 · 闲置 1 分钟极暗背光={0}（{1}）{2}",
+                state.LowPowerAutoDim ? "已开启" : "已关闭",
+                briTag,
                 Environment.NewLine);
             string scopeDesc = state.RemoteTailscaleOnly ? "仅 Tailscale + 本机" : "Tailscale + 局域网 + 本机";
             sb.AppendFormat("手机远程控制：{0}{1}",
@@ -1372,7 +1535,7 @@ namespace AIKeepAlivePower
                         if (method == "GET" && path == "/api/ping")
                         {
                             WriteResponse(stream, "200 OK", "application/json; charset=utf-8",
-                                "{\"ok\":true,\"service\":\"ai-keepalive-power\",\"version\":\"2.3.1\"}");
+                                "{\"ok\":true,\"service\":\"ai-keepalive-power\",\"version\":\"2.4.0\"}");
                             return;
                         }
 
@@ -1938,16 +2101,20 @@ namespace AIKeepAlivePower
 
     internal sealed class TrayAppContext : ApplicationContext
     {
+        private const int AutoDimIdleSeconds = 60;
+
         private readonly Control _uiMarshal;
         private readonly NotifyIcon _trayIcon;
         private readonly ContextMenuStrip _menu;
         private readonly ToolStripMenuItem _headerItem;
         private readonly ToolStripMenuItem _enableItem;
         private readonly ToolStripMenuItem _restoreItem;
+        private readonly ToolStripMenuItem _autoDimItem;
         private readonly ToolStripMenuItem _remoteItem;
         private readonly ToolStripMenuItem _tailscaleOnlyItem;
         private readonly ToolStripMenuItem _startupItem;
         private readonly System.Windows.Forms.Timer _syncTimer;
+        private readonly System.Windows.Forms.Timer _wakeWatchTimer;
         private readonly RemoteApiServer _remoteServer;
 
         private readonly Icon _iconAiAc;
@@ -1958,6 +2125,13 @@ namespace AIKeepAlivePower
         private PairingDialog _pairingDialog;
         private bool _currentIsAi;
         private bool _displayWakeLockHeld;
+        private bool _isAutoDimmed;
+        private int _preDimBrightness = -1;
+        private uint _lastObservedInputTick;
+        private uint _lastSyntheticInputTick;
+        private bool _hasSyntheticTick;
+        private Point _lastObservedCursorPos;
+        private DateTime _lastRealHumanInputUtc;
         private volatile bool _exiting;
         private string _lastBgError;
 
@@ -1982,8 +2156,9 @@ namespace AIKeepAlivePower
                 Font = new Font("Microsoft YaHei UI", 9f, FontStyle.Bold)
             };
 
-            _enableItem = new ToolStripMenuItem("开启 AI 远程常驻（插电/电池全天候不休眠）", null, delegate { OnEnableClicked(); });
+            _enableItem = new ToolStripMenuItem("开启 AI 远程常驻（插电/电池极致低功耗不休眠）", null, delegate { OnEnableClicked(); });
             _restoreItem = new ToolStripMenuItem("恢复日常电源模式", null, delegate { OnRestoreClicked(); });
+            _autoDimItem = new ToolStripMenuItem("闲置 1 分钟自动极暗省电（动鼠/按键即亮）", null, delegate { OnToggleAutoDim(); });
             _remoteItem = new ToolStripMenuItem("开启手机远程控制（端口 18765）", null, delegate { OnToggleRemote(); });
             _tailscaleOnlyItem = new ToolStripMenuItem("仅允许 Tailscale 与本机访问（更安全）", null, delegate { OnToggleTailscaleOnly(); });
             var pairingItem = new ToolStripMenuItem("手机配对信息与远程地址...", null, delegate { ShowPairingDialog(); });
@@ -1996,6 +2171,7 @@ namespace AIKeepAlivePower
             _menu.Items.Add(new ToolStripSeparator());
             _menu.Items.Add(_enableItem);
             _menu.Items.Add(_restoreItem);
+            _menu.Items.Add(_autoDimItem);
             _menu.Items.Add(new ToolStripSeparator());
             _menu.Items.Add(_remoteItem);
             _menu.Items.Add(_tailscaleOnlyItem);
@@ -2017,7 +2193,27 @@ namespace AIKeepAlivePower
 
             SystemEvents.PowerModeChanged += OnSystemPowerModeChanged;
 
+            _lastRealHumanInputUtc = DateTime.UtcNow;
+            _lastObservedCursorPos = SafeGetCursorPos();
+            uint initTick;
+            if (NativeMethods.TryGetLastInputTick(out initTick))
+            {
+                _lastObservedInputTick = initTick;
+            }
+
             var initState = PowerEngine.LoadState();
+            // Crash-safe brightness recovery if previous session terminated while auto-dimmed
+            if (initState.SavedBrightness > 5)
+            {
+                int curBri = BrightnessHelper.GetBrightness();
+                if (curBri >= 0 && curBri <= 5)
+                {
+                    BrightnessHelper.SetBrightness(initState.SavedBrightness);
+                }
+                initState.SavedBrightness = -1;
+                PowerEngine.SaveState(initState);
+            }
+
             if (initState.RemoteEnabled)
             {
                 if (string.IsNullOrEmpty(initState.RemoteToken))
@@ -2030,6 +2226,20 @@ namespace AIKeepAlivePower
                     _lastBgError = "远程接口启动失败: " + _remoteServer.LastError;
                 }
             }
+
+            _wakeWatchTimer = new System.Windows.Forms.Timer { Interval = 400 };
+            _wakeWatchTimer.Tick += delegate
+            {
+                if (_exiting || !_isAutoDimmed)
+                {
+                    _wakeWatchTimer.Stop();
+                    return;
+                }
+                if (DetectRealHumanActivity())
+                {
+                    RestoreAutoDimBrightness(PowerEngine.LoadState());
+                }
+            };
 
             _syncTimer = new System.Windows.Forms.Timer { Interval = 25000 };
             _syncTimer.Tick += delegate
@@ -2102,11 +2312,76 @@ namespace AIKeepAlivePower
             });
         }
 
+        private static Point SafeGetCursorPos()
+        {
+            try { return Cursor.Position; }
+            catch { return Point.Empty; }
+        }
+
+        private bool DetectRealHumanActivity()
+        {
+            Point curPos = SafeGetCursorPos();
+            bool cursorMoved = (curPos != _lastObservedCursorPos);
+
+            uint curTick;
+            bool gotTick = NativeMethods.TryGetLastInputTick(out curTick);
+            bool tickChangedByHuman = false;
+            if (gotTick && curTick != _lastObservedInputTick)
+            {
+                if (!_hasSyntheticTick)
+                {
+                    tickChangedByHuman = true;
+                }
+                else
+                {
+                    uint deltaFromSyn = unchecked(curTick - _lastSyntheticInputTick);
+                    if (cursorMoved || deltaFromSyn > 32)
+                    {
+                        tickChangedByHuman = true;
+                    }
+                }
+                _lastObservedInputTick = curTick;
+            }
+
+            if (cursorMoved || tickChangedByHuman)
+            {
+                _lastObservedCursorPos = curPos;
+                _lastRealHumanInputUtc = DateTime.UtcNow;
+                return true;
+            }
+            return false;
+        }
+
+        private void RestoreAutoDimBrightness(AppState state)
+        {
+            _wakeWatchTimer.Stop();
+            if (!_isAutoDimmed) return;
+            _isAutoDimmed = false;
+
+            int target = _preDimBrightness;
+            if (target <= 5 && state != null && state.SavedBrightness > 5)
+            {
+                target = state.SavedBrightness;
+            }
+            if (target > 0)
+            {
+                BrightnessHelper.SetBrightness(target);
+            }
+            _preDimBrightness = -1;
+            if (state != null && state.SavedBrightness != -1)
+            {
+                state.SavedBrightness = -1;
+                try { PowerEngine.SaveState(state); } catch { }
+            }
+        }
+
         private void ApplyDisplayWakeAndScreenSaverGuard(bool holdActive, AppState state)
         {
+            bool humanActiveNow = DetectRealHumanActivity();
+
             if (holdActive)
             {
-                // Layer 1: Assert kernel execution state (prevents sleep, monitor off, and native screensaver)
+                // Layer 1: Assert kernel execution state (prevents sleep, monitor pipeline off, and native screensaver)
                 NativeMethods.SetThreadExecutionState(
                     NativeMethods.ES_CONTINUOUS |
                     NativeMethods.ES_SYSTEM_REQUIRED |
@@ -2122,14 +2397,48 @@ namespace AIKeepAlivePower
                 }
 
                 // Layer 3: Zero-pixel mouse move ONLY when idle >= 20s to reset GetLastInputInfo()
-                // Defeats stubborn third-party screensavers (e.g. Lenovo ScreenSaverPlayer) without moving cursor or pressing keys
+                // Defeats stubborn third-party screensavers without confusing our own real-human idle clock
                 if (NativeMethods.GetUserIdleMilliseconds() >= 20000)
                 {
-                    NativeMethods.SendZeroMoveKeepAlive();
+                    if (NativeMethods.SendZeroMoveKeepAlive())
+                    {
+                        uint synTick;
+                        if (NativeMethods.TryGetLastInputTick(out synTick))
+                        {
+                            _lastSyntheticInputTick = synTick;
+                            _lastObservedInputTick = synTick;
+                            _hasSyntheticTick = true;
+                        }
+                    }
+                }
+
+                // Layer 4: Ultra-low-power pseudo-blackout (0% WMI backlight without turning off VIDEOIDLE pipeline)
+                if (!state.LowPowerAutoDim || humanActiveNow)
+                {
+                    if (_isAutoDimmed) RestoreAutoDimBrightness(state);
+                }
+                else if (!_isAutoDimmed && (DateTime.UtcNow - _lastRealHumanInputUtc).TotalSeconds >= AutoDimIdleSeconds)
+                {
+                    int curBri = BrightnessHelper.GetBrightness();
+                    if (curBri > 5)
+                    {
+                        _preDimBrightness = curBri;
+                        if (BrightnessHelper.SetBrightness(0))
+                        {
+                            _isAutoDimmed = true;
+                            state.SavedBrightness = curBri;
+                            try { PowerEngine.SaveState(state); } catch { }
+                            _wakeWatchTimer.Start();
+                        }
+                    }
                 }
             }
             else
             {
+                if (_isAutoDimmed)
+                {
+                    RestoreAutoDimBrightness(state);
+                }
                 if (_displayWakeLockHeld)
                 {
                     NativeMethods.SetThreadExecutionState(NativeMethods.ES_CONTINUOUS);
@@ -2147,8 +2456,8 @@ namespace AIKeepAlivePower
             if (_exiting) return;
             try
             {
-                var active = PowerEngine.GetActiveScheme();
                 var state = PowerEngine.LoadState();
+                var active = PowerEngine.GetActiveScheme(state);
                 bool isAi = PowerEngine.IsAiSchemeActive(active, state);
                 _currentIsAi = isAi;
 
@@ -2161,14 +2470,14 @@ namespace AIKeepAlivePower
                 string remoteTag = _remoteServer.IsRunning ? " · 远程开" : "";
                 string activeName = active != null ? active.Name : "未知";
 
-                // Hold display wake lock + disable Windows screensaver + reset idle clock whenever AI mode is active
+                // Hold display wake lock + disable screensaver + manage low-power auto-dim whenever AI mode is active
                 ApplyDisplayWakeAndScreenSaverGuard(isAi, state);
 
                 if (isAi)
                 {
                     _trayIcon.Icon = _iconAiAc;
                     _headerItem.Text = "● AI 远程常驻（已开启 · " + powerTag + remoteTag + "）";
-                    string tip = "AI 远程常驻：运行中（" + powerTag + remoteTag + "）";
+                    string tip = "AI 远程常驻：低功耗运行中（" + powerTag + remoteTag + "）";
                     _trayIcon.Text = tip.Length > 63 ? tip.Substring(0, 63) : tip;
                 }
                 else
@@ -2181,6 +2490,7 @@ namespace AIKeepAlivePower
 
                 _enableItem.Checked = isAi;
                 _restoreItem.Checked = !isAi;
+                _autoDimItem.Checked = state.LowPowerAutoDim;
                 _remoteItem.Checked = _remoteServer.IsRunning;
                 _tailscaleOnlyItem.Checked = state.RemoteTailscaleOnly;
                 if (!string.IsNullOrEmpty(state.PreviousSchemeName))
@@ -2224,6 +2534,7 @@ namespace AIKeepAlivePower
         {
             try
             {
+                RestoreAutoDimBrightness(PowerEngine.LoadState());
                 var restored = PowerEngine.RestoreDailyMode();
                 RefreshState();
                 string name = restored != null ? restored.Name : "日常方案";
@@ -2238,6 +2549,27 @@ namespace AIKeepAlivePower
                 MessageBox.Show(ex.Message, "恢复失败", MessageBoxButtons.OK, MessageBoxIcon.Error);
             }
             TrimMemory();
+        }
+
+        private void OnToggleAutoDim()
+        {
+            var state = PowerEngine.LoadState();
+            state.LowPowerAutoDim = !state.LowPowerAutoDim;
+            PowerEngine.SaveState(state);
+            _lastRealHumanInputUtc = DateTime.UtcNow;
+            if (!state.LowPowerAutoDim && _isAutoDimmed)
+            {
+                RestoreAutoDimBrightness(state);
+            }
+            RefreshState();
+            if (_statusDialog != null && !_statusDialog.IsDisposed) _statusDialog.RefreshReport();
+            _trayIcon.ShowBalloonTip(
+                2200,
+                "极致低功耗自动极暗",
+                state.LowPowerAutoDim
+                    ? "已开启：常驻模式下闲置 1 分钟自动将背光降至 0%（不触发 S0 冻结，动鼠或按键即刻恢复原亮度）。"
+                    : "已关闭：常驻模式下保持当前屏幕亮度不变。",
+                ToolTipIcon.Info);
         }
 
         private void OnToggleRemote()
@@ -2402,11 +2734,21 @@ namespace AIKeepAlivePower
         private void ExitApp()
         {
             _exiting = true;
+            try
+            {
+                if (_isAutoDimmed)
+                {
+                    RestoreAutoDimBrightness(PowerEngine.LoadState());
+                }
+            }
+            catch { }
             if (_displayWakeLockHeld)
             {
                 NativeMethods.SetThreadExecutionState(NativeMethods.ES_CONTINUOUS);
                 _displayWakeLockHeld = false;
             }
+            _wakeWatchTimer.Stop();
+            _wakeWatchTimer.Dispose();
             _syncTimer.Stop();
             _syncTimer.Dispose();
             SystemEvents.PowerModeChanged -= OnSystemPowerModeChanged;

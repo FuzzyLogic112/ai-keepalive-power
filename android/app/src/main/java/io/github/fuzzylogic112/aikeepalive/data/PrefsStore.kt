@@ -20,6 +20,10 @@ class PrefsStore(context: Context) {
         get() = prefs.getBoolean("keep_wifi_lock", true)
         set(value) = prefs.edit().putBoolean("keep_wifi_lock", value).apply()
 
+    var ultraLowLatencyWifi: Boolean
+        get() = prefs.getBoolean("ultra_low_latency_wifi", false)
+        set(value) = prefs.edit().putBoolean("ultra_low_latency_wifi", value).apply()
+
     var autoStartOnBoot: Boolean
         get() = prefs.getBoolean("auto_start_on_boot", false)
         set(value) = prefs.edit().putBoolean("auto_start_on_boot", value).apply()

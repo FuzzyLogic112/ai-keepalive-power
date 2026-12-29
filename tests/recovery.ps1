@@ -1,10 +1,10 @@
-# Run from the repository root. Only the recovery snippets run, with fake OS APIs.
+﻿# Run from the repository root. Only the recovery snippets run, with fake OS APIs.
 $ErrorActionPreference='Stop'
 $tok=$null;$errs=$null
 [void][System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path power-manager.ps1),[ref]$tok,[ref]$errs)
 if ($errs){throw $errs[0]}
 $exe=Join-Path $env:TEMP "TrayTest-$PID-$(New-Guid).exe"
-& "$env:SystemRoot\Microsoft.NET\Framework64\v4.0.30319\csc.exe" /nologo /target:winexe /optimize+ /utf8output /r:System.dll /r:System.Drawing.dll /r:System.Windows.Forms.dll /r:System.Core.dll /out:$exe src\AIKeepAliveTray.cs
+& "$env:SystemRoot\Microsoft.NET\Framework64\v4.0.30319\csc.exe" /nologo /target:winexe /optimize+ /utf8output /r:System.dll /r:System.Drawing.dll /r:System.Windows.Forms.dll /r:System.Core.dll /r:System.Management.dll /out:$exe src\AIKeepAliveTray.cs
 if($LASTEXITCODE){exit 1}
 (Get-Item -LiteralPath $exe).Length
 Remove-Item -LiteralPath $exe

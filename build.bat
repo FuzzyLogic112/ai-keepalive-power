@@ -14,7 +14,7 @@ if exist "%~dp0assets\app.ico" set ICON_ARG=/win32icon:"%~dp0assets\app.ico"
 
 "%CSC%" /nologo /target:winexe /optimize+ /utf8output %ICON_ARG% ^
   /out:"%~dp0AIKeepAliveTray.exe" ^
-  /r:System.dll /r:System.Drawing.dll /r:System.Windows.Forms.dll /r:System.Core.dll ^
+  /r:System.dll /r:System.Drawing.dll /r:System.Windows.Forms.dll /r:System.Core.dll /r:System.Management.dll ^
   "%~dp0src\AIKeepAliveTray.cs"
 
 if errorlevel 1 (

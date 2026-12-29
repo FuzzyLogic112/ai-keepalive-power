@@ -10,7 +10,7 @@ $StatePath = Join-Path $PSScriptRoot 'state.json'
 $StateBackupPath = Join-Path $PSScriptRoot 'state.json.bak'
 $StateMutexName = 'Local\AIKeepAlivePower_StateLock_v1'
 $AiSchemeName = 'AI 远程常驻'
-$AiSchemeDesc = '专为 AI 远程连接优化：无论插电或电池均保持不睡眠/不息屏/合盖不休眠/Wi-Fi最高性能/空闲CPU低频降热'
+$AiSchemeDesc = '专为 AI 远程连接极致低功耗优化：插电/电池全天候不休眠、防 S0 息屏冻结、闲置极暗背光省电、空闲 CPU 5% 降频控温'
 
 $GUID_SCHEME_BALANCED = '381b4222-f694-41f0-9685-ff5bb260df2e'
 $GUID_SUB_SLEEP       = '238c9fa8-0aad-41ed-83f4-97be242c8f20'
@@ -274,16 +274,16 @@ function Ensure-AiScheme {
             throw "重命名电源方案失败: $aiGuid"
         }
 
-        # 插电（AC）与电池（DC）均保持常驻不休眠、防 S0 息屏冻结、合盖不休眠、不断网、空闲 CPU 降频控温
+        # 插电（AC）与电池（DC）均保持常驻不休眠、防 S0 息屏冻结、合盖不休眠；电池下外设启用低功耗省电档，空闲 CPU 5% 降频控温
         Set-PowerValue $aiGuid $GUID_SUB_SLEEP     $GUID_STANDBYIDLE     0   0
         Set-PowerValue $aiGuid $GUID_SUB_SLEEP     $GUID_HIBERNATEIDLE   0   0
         Set-PowerValue $aiGuid $GUID_SUB_SLEEP     $GUID_UNATTENDSLEEP   0   0
         Set-PowerValue $aiGuid $GUID_SUB_VIDEO     $GUID_VIDEOIDLE       0   0
         Set-PowerValue $aiGuid $GUID_SUB_VIDEO     $GUID_VIDEOCONLOCK    0   0
         Set-PowerValue $aiGuid $GUID_SUB_BUTTONS   $GUID_LIDACTION       0   0
-        Set-PowerValue $aiGuid $GUID_SUB_WLAN      $GUID_WLAN_SAVING     0   0
-        Set-PowerValue $aiGuid $GUID_SUB_DISK      $GUID_DISKIDLE        0   0
-        Set-PowerValue $aiGuid $GUID_SUB_USB       $GUID_USB_SUSPEND     0   0
+        Set-PowerValue $aiGuid $GUID_SUB_WLAN      $GUID_WLAN_SAVING     0   1
+        Set-PowerValue $aiGuid $GUID_SUB_DISK      $GUID_DISKIDLE        0   120
+        Set-PowerValue $aiGuid $GUID_SUB_USB       $GUID_USB_SUSPEND     0   1
         Set-PowerValue $aiGuid $GUID_SUB_PROCESSOR $GUID_PROCTHROTTLEMIN 5   5
         Set-PowerValue $aiGuid $GUID_SUB_PROCESSOR $GUID_PROCTHROTTLEMAX 100 100
     } catch {
@@ -327,6 +327,8 @@ function Ensure-AiScheme {
     if ($null -ne $state.remotePort)          { $newState['remotePort']          = [int]$state.remotePort }
     if ($null -ne $state.remoteToken)         { $newState['remoteToken']         = [string]$state.remoteToken }
     if ($null -ne $state.remoteTailscaleOnly) { $newState['remoteTailscaleOnly'] = [bool]$state.remoteTailscaleOnly }
+    $newState['lowPowerAutoDim'] = if ($null -ne $state.lowPowerAutoDim) { [bool]$state.lowPowerAutoDim } else { $true }
+    if ($null -ne $state.savedBrightness)     { $newState['savedBrightness']     = [int]$state.savedBrightness }
     Save-State ([PSCustomObject]$newState)
 
     return $aiGuid

@@ -2,21 +2,23 @@
 
 ![AI 远程常驻多端套件封面](docs/cover.png)
 
-> 专为远程 AI / Agent 长期运行设计的 **Windows + Android 双端原生工具**：底层 0 占用保活、专治笔记本 S0 现代待机息屏冻结与合盖休眠、安卓端二合一（本机全天候防休眠 + 经 **Tailscale / 局域网** 远程控制 Windows 电脑），**插电或电池下均可随时激活，无需自购服务器**。
+> 专为远程 AI / Agent 长期运行设计的 **Windows + Android 双端原生工具（v2.4.0 极致低功耗保活版）**：`powrprof.dll` 原生 0 子进程轮询、闲置 1 分钟自动 0% 极暗背光省电（不触发 S0 现代待机冻结，动鼠/按键即亮）、防屏保触发与合盖不休眠、安卓端二合一（本机低功耗防休眠 + 经 **Tailscale / 局域网** 远程控制 Windows 电脑），**插电或电池下均可随时激活，无需自购服务器**。
 
 ---
 
 ## 核心特性
 
 ### 1. Windows 端（C# + PowerShell + Batchfile）
-- **底层真正 0 占用**：基于 Windows 原生 `powercfg` 创建独立「AI 远程常驻」电源方案，不改动原有「平衡 / 高性能」方案；退出托盘或重启电脑后策略依然自动生效（0 MB 内存 / 0% CPU）。
-- **专治 S0 现代待机（Modern Standby）与定时屏保坑**：无论插电（AC）或电池（DC）均可激活常驻——禁用空闲睡眠、空闲息屏、`Win+L` 锁屏 30 秒灭屏、无人参与 2 分钟回睡，Wi-Fi 节能设为最高性能，空闲 CPU 最小状态降至 `5%` 降温降噪，合盖不休眠；并内置**三层防屏保触发引擎**（内核 `ES_DISPLAY_REQUIRED` + 同步写入系统与注册表关闭 `ScreenSaveActive` + 闲置每 25 秒零像素位移 `SendInput` 重置空闲计时器），连带拦截第三方画报/屏保定时弹出，切回日常模式自动还原原屏保设置。
-- **轻量单文件托盘（免外部依赖）**：纯 C# WinForms 源码（`src/AIKeepAliveTray.cs`），调用 Windows 自带 `.NET Framework 4.x csc.exe` 一键编译成约 85 KB 可执行文件，空闲工作集仅几 MB 内存、~0% CPU。
+- **底层真正 0 占用 + 零子进程轮询（v2.4.0）**：基于 Windows 原生 `powercfg` 创建独立「AI 远程常驻」电源方案，不改动原有「平衡 / 高性能」方案；托盘后台通过 Win32 `powrprof.dll`（`PowerGetActiveScheme`）进程内直读当前方案，**0 次 `powercfg.exe` 子进程派生**，常驻工作集仅数 MB、~0% CPU。
+- **闲置自动 0% 极暗背光省电 & 电池外设分级（防 S0 息屏冻结）**：常驻模式下若真实键鼠闲置满 1 分钟（托盘右键可随时开关，带崩溃恢复保护），通过 WMI 将笔记本屏幕物理背光自动降至 `0%`，同时保持显示管线不断电（`VIDEOIDLE=0`），**既省去屏幕背光耗电又绝不触发 S0 现代待机后台冻结，也不影响远程桌面画面**，真实移动鼠标或按键 0.4 秒内即刻恢复原亮度；电池（DC）模式下自动启用无线网卡低节能、USB 选择性暂停与空闲硬盘停转，CPU 最小状态降至 `5%` 降温降噪。
+- **专治 S0 现代待机与定时屏保坑**：无论插电（AC）或电池（DC）均可激活常驻——禁用空闲睡眠、空闲息屏、`Win+L` 锁屏灭屏、无人参与 2 分钟回睡，合盖不休眠；内置**三层防屏保触发引擎**（内核 `ES_DISPLAY_REQUIRED` + 同步写入系统与注册表关闭 `ScreenSaveActive` + 闲置每 25 秒零像素位移 `SendInput` 且不干扰真实人工闲置计时），切回日常模式自动还原原屏保设置。
+- **轻量单文件托盘（免外部依赖）**：纯 C# WinForms 源码（`src/AIKeepAliveTray.cs`），调用 Windows 自带 `.NET Framework 4.x csc.exe` 一键编译成约 90 KB 可执行文件。
 - **免管理员远程控制 API（默认关闭，按需开启）**：内置基于 `TcpListener` 的极简 HTTP 接口（默认端口 `18765`，无需管理员 `urlacl`），自动识别 Tailscale (`100.64.0.0/10`) 与真实物理局域网 IP（自动过滤 VMware/WSL/Hyper-V 虚拟网卡），32 位随机 Bearer Token 鉴权，**仅开放查状态 / 开启常驻 / 恢复日常 3 个白名单动作**，并附带浏览器兜底控制页（`GET /`）。
 
 ### 2. Android 端（原生 Kotlin · 二合一 App）
-- **Tab 1 · 本机安卓保活（把手机/备用机当 24×7 AI 节点）**：
-  - 前台常驻服务（符合 Android 14 `specialUse` 规范）持有 `PARTIAL_WAKE_LOCK` + `WIFI_MODE_FULL_LOW_LATENCY`；
+- **Tab 1 · 本机安卓极致低功耗保活（把手机/备用机当 24×7 AI 节点）**：
+  - 前台常驻服务（符合 Android 14 `specialUse` 规范）默认采用 **`PARTIAL_WAKE_LOCK` + 省电 Wi-Fi 不断流锁（`WIFI_MODE_FULL_HIGH_PERF`，保留 DTIM 射频微休眠省电）**，并提供可选的「超低延迟无线模式」开关（默认关闭以省电）；
+  - **零后台电量广播空转（v2.4.0）**：后台仅监听插拔电离散事件（`ACTION_POWER_CONNECTED/DISCONNECTED`），移除高频 `BATTERY_CHANGED` 唤醒；
   - **任何供电状态均可随时激活（充电或电池下均立即生效，不限充电）**；
   - 支持通知栏一键停止、系统下拉控制中心 **Quick Settings Tile 快捷磁贴**、电池优化白名单一键跳转自检。
 - **Tab 2 · 远程 Windows 电脑控制台（支持管理多台电脑）**：
